@@ -19,7 +19,7 @@
     "test:recover": "node test/recover.js",
     "test:exports": "node test/exports.js"
   },
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "private": true,
   "dependencies": {

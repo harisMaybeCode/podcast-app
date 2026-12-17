@@ -7,9 +7,10 @@ Use a dedicated Linux VPS with a public IPv4 address assigned directly to its ne
 1. Point one DNS A record directly to the VPS. Leave DNS proxying off. Use the same hostname for future sessions so guests can resume browser uploads.
 2. Allow inbound TCP 80, 443 and 3478, UDP 443, 3478 and 49160–49200. Limit SSH to administrators. Keep 4197 private. This setup supports TURN over TCP and UDP on 3478. A network allowing only HTTPS on 443 may still block the call.
 3. Put the studio source on the VPS. Create an empty, persistent directory at `/srv/gah-studio` for the Node container, owned by UID and GID 1000. Use a dedicated machine or volume where this UID is trusted. The app allows 80 GiB per room and pauses new uploads when less than 5 GiB would remain. Increase these values in `compose.yaml` for longer sessions if the disk permits.
-4. From `studio/deploy`, run the following on the VPS, replacing both placeholders. Run the directory command only for a new studio volume.
+4. From the repository root on the VPS, run the following commands. Replace both placeholders with your own hostname and IPv4 address. Run the directory command only for a new studio volume.
 
 ```sh
+cd deploy
 sudo install -d -o 1000 -g 1000 -m 0700 /srv/gah-studio
 python3 prepare.py YOUR_STUDIO_HOSTNAME YOUR_PUBLIC_IPV4
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/..:/studio" -w /studio/deploy node:24-bookworm-slim \
@@ -60,19 +61,21 @@ The test interrupts the first guest upload and verifies the automatic retry. Set
 
 ## Operate and recover
 
-Run a single application instance. Avoid server restarts during a take. Watch free space and transfer allowances, including the host's downloads. Back up the entire `/srv/gah-studio` directory and `deploy/private/` off-server with encryption and restricted access. Test a restore between sessions. The room signing key, room records and recording parts must stay together. The server retains files until an administrator removes them. Agree on a retention period with guests.
+Run a single application instance. Avoid server restarts during a take. Watch free space and transfer allowances, including the host's downloads. Back up the entire `/srv/gah-studio` directory and `deploy/private/` off-server with encryption and restricted access. Test a restore between sessions. The room signing key, room records and recording parts must stay together. Recordings and finished exports stay on disk until the host or server administrator removes them. Agree on a retention period with guests.
 
 To update between sessions, back up first, then run `docker compose pull caddy turn` and `docker compose up -d --build`. Rebuild the app with `docker compose build --pull app` first to refresh the Node base image. Test the updated versions before a real interview.
 
-## Reclaim disk space after export
+## Optional offline archive of original tracks
 
-End the room, wait for uploads and download each server track into a dedicated folder. Keep the original download names. Check playback and keep a separate backup. From `studio/deploy` on the Mac, use Node 22 or later to hash the full exports.
+Use this when you want to move verified originals off the server and keep the room record. To delete a complete project instead, use **Recordings → Delete project** in the [host interface](../docs/recording.md#export-and-manage-a-project).
+
+End the room, wait for uploads and download each server track into a dedicated folder. Keep the original download names. Check playback and keep a separate backup. From `deploy/` on the Mac, use Node 22 or later to hash the full exports.
 
 ```sh
 node archive.js --exports "/path/to/room-downloads" > hashes.json
 ```
 
-Transfer only the manifest to `studio/deploy/private/hashes.json` on the VPS. Set `ROOM` to the ended room's UUID. Wait until everyone has stopped recording and uploading. Stopping the app affects all rooms. Run the following in `studio/deploy` on the VPS.
+Transfer only the manifest to `deploy/private/hashes.json` on the VPS. Set `ROOM` to the ended room's UUID. Wait until everyone has stopped recording and uploading. Stopping the app affects all rooms. Run the following in `deploy/` on the VPS.
 
 ```sh
 ROOM=YOUR_ROOM_UUID
