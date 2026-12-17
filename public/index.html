@@ -11,16 +11,52 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-<header><div class="wrap bar">
+<header id="studioBar" hidden><div class="wrap bar">
   <button class="brand" id="coverButton" aria-label="View the Growth After Headcount cover"><img src="/terminal.svg" width="42" height="42" alt=""><span>Growth After<br><b>Headcount</b></span></button>
   <nav aria-label="Studio"><button id="home" class="selected"><i class="audio-lines"></i>Studio</button><button id="library"><i class="folder-open"></i>Recordings<span id="count" hidden></span></button></nav>
   <span id="deployment" class="connection"><i class="monitor"></i><span id="location">Checking studio</span></span>
+  <button id="signOut" class="text" hidden>Sign out</button>
 </div></header>
-<main class="wrap">
+<div class="wrap" id="alerts"><div id="notice" role="status" hidden></div></div>
+<main id="welcome" hidden>
+  <div class="welcomeWindow">
+    <div class="welcomeBar" aria-hidden="true"><div class="windowBar"><span></span><span></span><span></span></div>recording studio</div>
+    <div class="welcomeBody">
+      <div class="welcomeArt"><img src="/GAH-Revenue.webp" alt="Growth After Headcount" width="1024" height="1536"></div>
+      <div class="welcomeContent">
+        <div id="guestPanel">
+          <h1>Welcome<span class="cursor" aria-hidden="true"></span></h1>
+          <form id="guestForm">
+            <label>Your name<input id="guestName" name="guestName" maxlength="48" autocomplete="given-name" placeholder="Enter your name" required></label>
+            <button type="submit" class="primary" id="joinGuest" aria-describedby="guestConsent" disabled><span id="joinText">Join as guest</span><i class="arrow-right"></i></button>
+            <p class="finePrint" id="guestConsent">By joining, you agree to be recorded. Your browser saves a copy and uploads it to the host.</p>
+          </form>
+          <div class="switchRole" id="hostPrompt"><button class="text" id="showHost"><span>Are you the host?</span> Sign in</button></div>
+        </div>
+        <div id="hostPanel" hidden>
+          <h1>Host sign in<span class="cursor" aria-hidden="true"></span></h1>
+          <form id="hostForm">
+            <label>Your name<input id="hostName" name="username" maxlength="48" placeholder="Enter your name" autocomplete="username" required></label>
+            <label>Password<input id="password" name="password" type="password" maxlength="256" autocomplete="current-password" placeholder="Enter your password" required></label>
+            <button type="submit" class="primary" id="signIn">Enter studio<i class="arrow-right"></i></button>
+          </form>
+          <div class="switchRole"><button class="text" id="showGuest">Join as guest instead</button></div>
+        </div>
+        <div id="waitPanel" hidden>
+          <h1>Waiting for the host<span class="cursor" aria-hidden="true"></span></h1>
+          <p id="waitingText" role="status">Keep this tab open. You’ll join when the host lets you in.</p>
+          <button id="cancelWait" class="text">Cancel</button>
+        </div>
+        <p id="entryError" role="alert" hidden></p>
+        <button id="recover" class="text" hidden>Recover recordings</button>
+      </div>
+    </div>
+  </div>
+</main>
+<main class="wrap" id="studio" hidden>
   <div class="heading"><h1 id="heading">Recording studio</h1>
     <div id="clock"><span id="phase">Standby</span><time id="elapsed">00:00:00</time></div>
   </div>
-  <div id="notice" role="status" hidden></div>
   <div class="grid">
     <section class="view" aria-label="Camera and microphone">
       <div id="stage">
@@ -64,6 +100,10 @@
       <div class="footnote"><i class="headphones"></i><span id="listeningHint">Use headphones to keep the other speaker out of your mic.</span></div>
     </section>
     <aside>
+      <section id="waitingGuests" class="panel" hidden>
+        <h3>Waiting to join</h3>
+        <div id="requests" aria-live="polite"></div>
+      </section>
       <section class="panel" id="setup">
         <h2 id="setupTitle">New session</h2>
         <div id="mode" class="segmented">
@@ -72,15 +112,18 @@
         </div>
         <p id="modeHelp">Two cameras, two computers. Invite a guest with a private link.</p>
         <form id="newRoom">
-          <label id="titleField">Session title<input id="title" maxlength="96" placeholder="Untitled session" autocomplete="off"></label>
-          <label>Your name<input id="name" maxlength="48" placeholder="Your name" required autocomplete="given-name"></label>
-          <label hidden id="keyField">Host key<input id="key" type="password" autocomplete="current-password"></label>
-          <label class="checkbox" hidden id="consentField"><input type="checkbox" id="consent"><span>I agree to be recorded. This browser saves a local copy and sends my recording to the host.</span></label>
+          <label id="titleField">Session title <span class="optional">(optional)</span><input id="title" maxlength="96" placeholder="Untitled session" autocomplete="off"></label>
+          <label id="nameField">Your name<input id="name" maxlength="48" placeholder="Your name" required autocomplete="given-name"></label>
           <button class="primary" id="create" disabled><span id="createText">Create room</span><i class="arrow-right"></i></button>
         </form>
       </section>
       <section class="panel" id="room" hidden>
         <div class="roomTitle"><h2 id="roomTitle">Session</h2><i class="lock-keyhole"></i></div>
+        <button id="editTitle" class="text" hidden>Edit session title</button>
+        <form id="rename" hidden>
+          <label>Session title<input id="roomName" maxlength="96" required autocomplete="off"></label>
+          <div class="row"><button class="text">Save title</button><button type="button" class="text" id="cancelRename">Cancel</button></div>
+        </form>
         <div id="participants">
           <div><span id="me">You</span><span class="badge" id="meStatus">Connecting</span></div>
           <div id="otherRow"><span id="them">Guest</span><span class="badge" id="themStatus">Waiting</span></div>

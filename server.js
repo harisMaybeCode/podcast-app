@@ -10,10 +10,14 @@ import { fileURLToPath } from 'node:url'
 import { WebSocketServer, WebSocket } from 'ws'
 import { Storage } from './storage.js'
 import { Vocaster } from './native.js'
+import { createHostAuth } from './host-auth.js'
+import { createLobby } from './lobby.js'
 
 process.umask(0o077)
 const { PORT='4197', STUDIO_KEY, PUBLIC_ORIGIN, TURN_SECRET, TURN_URLS } = process.env
 const local = !PUBLIC_ORIGIN
+const auth = createHostAuth({key:STUDIO_KEY,passwordHash:process.env.STUDIO_PASSWORD_HASH})
+const lobby = createLobby()
 const origin = PUBLIC_ORIGIN || 'http://127.0.0.1:'+PORT
 if (!local && (new URL(origin).protocol!=='https:' || new URL(origin).origin!==origin ||
                !STUDIO_KEY || STUDIO_KEY.length<32)) {
@@ -145,9 +149,37 @@ async function route(req,res,scope) {
   const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1]
   if(scope && (!path.startsWith('/api/rooms/'+scope.id+'/') && path!=='/api/rooms/'+scope.id ||
       !eq(bearer,token(scope.id,'guest')))) fail(403,'Private guest link required.')
+  if(!local && !scope && (path==='/api/login'||path.startsWith('/api/lobby/'))) {
+    if(req.headers['x-studio']!=='1') fail(403,'Open the studio first.')
+    // Caddy replaces untrusted forwarded headers. The app port is private.
+    const ip=req.headers['x-forwarded-for']?.split(',').at(-1).trim()||req.socket.remoteAddress
+    if(post&&path==='/api/login') {
+      const {password}=await readJson(req)
+      return json(res,{token:await auth.login(password,ip)})
+    }
+    if(post&&path==='/api/lobby/request') return json(res,lobby.request((await readJson(req)).name,ip))
+    if(post&&path==='/api/lobby/poll') return json(res,lobby.poll((await readJson(req)).ticket))
+    if(post&&path==='/api/lobby/cancel') {
+      lobby.cancel((await readJson(req)).ticket)
+      return json(res,{ok:true})
+    }
+    if(!auth.valid(bearer)) fail(401,'Sign in as the host.')
+    if(get&&path==='/api/lobby/waiting') return json(res,lobby.list())
+    if(post&&path==='/api/lobby/decision') {
+      const {id,admit,room}=await readJson(req)
+      if(admit) {
+        const r=rooms.get(room), c=channels.get(room)
+        if(!r||r.closed||r.mode!=='remote') fail(409,'Open a remote room first.')
+        if(c?.clients.guest||r.activeTake||c?.active||c?.starting) fail(409,'This room is busy.')
+      }
+      lobby.decide(id,admit,room,admit?token(room,'guest'):null)
+      return json(res,{ok:true})
+    }
+    fail(404,'Unknown route.')
+  }
   if (path==='/api/rooms') {
     // Loopback only. A custom header and strict Host/Origin checks prevent cross-site requests.
-    if (req.headers['x-studio']!=='1' || (!local && !eq(bearer,STUDIO_KEY))) fail(401,'Enter the host key.')
+    if (req.headers['x-studio']!=='1' || (!local && !auth.valid(bearer))) fail(401,'Sign in as the host.')
     if (get) return json(res,[...rooms.values()].reverse().map(hostView))
     if (post) {
       const {mode,title}=await readJson(req)
@@ -192,6 +224,14 @@ async function route(req,res,scope) {
     }
   }
   if(role!=='host') fail(403,'Host only.')
+  if(post && action==='title') {
+    const {title}=await readJson(req)
+    if(r.closed||typeof title!=='string'||!title.trim()||title.length>96) fail(400,'Enter a session title of up to 96 characters.')
+    r.title=title.trim()
+    save(r)
+    broadcast(id,{type:'title',title:r.title})
+    return json(res,{title:r.title})
+  }
   if(get && action==='capacity') return json(res,await media.capacity(id))
   if(local && action==='phone' && r.mode==='remote') {
     if(get) return json(res,await phoneDetails(id))
@@ -221,6 +261,7 @@ async function route(req,res,scope) {
     if(r.activeTake || channels.get(id)?.active || channels.get(id)?.starting) fail(409,'Stop the take first.')
     r.closed=true
     save(r)
+    lobby.clearRoom(id)
     broadcast(id,{type:'closed'})
     if(phones.has(id)) await stopPhone(id)
     for(const ws of Object.values(channels.get(id)?.clients||{})) ws.close(4003,'Room closed')
@@ -430,7 +471,7 @@ wss.on('connection',ws=>{
       id=r.id
       channels.set(id,c)
       c.clients[role]=ws
-      if(role==='guest') c.guestLeft=false
+      if(role==='guest') {c.guestLeft=false;lobby.clearRoom(id)}
       ws.displayName=String(msg.name||role).trim().slice(0,48)
       ws.recording=!!c.active && msg.recording===c.active.id
       ws.ready=false

@@ -29,12 +29,23 @@ async function phoneLayout(page,phase) {
   const layout=await page.evaluate(()=>({
     width:innerWidth,height:innerHeight,maxWidth:Math.max(document.documentElement.scrollWidth,document.body.scrollWidth),
     touch:navigator.maxTouchPoints>0,mobile:/Android.*Chrome.*Mobile/.test(navigator.userAgent),
-    clipped:['preview','remote','room','participants','record','stopMine'].filter(id=>{
+    clipped:['welcome','guestName','guestConsent','joinGuest','preview','remote','room','participants','record','stopMine'].filter(id=>{
       const {left,right}=document.getElementById(id).getBoundingClientRect()
       return left<-.5||right>innerWidth+.5
     })
   }))
   assert.deepEqual(layout,{width:390,height:844,maxWidth:390,touch:true,mobile:true,clipped:[]},phase)
+}
+async function guestWelcome(page) {
+  await page.waitForSelector('#welcome:visible')
+  await page.waitForSelector('#guestName:visible')
+  await page.waitForSelector('#guestConsent:visible')
+  assert.match(await page.innerText('#guestConsent'),/record/i)
+  for(const id of ['setup','mode','title','hostPanel','preview','enable','camera','mic','quality']) {
+    assert(await page.isHidden('#'+id),'Unexpected guest welcome control: '+id)
+  }
+  assert.equal(await page.locator('#welcome input[type=checkbox]:visible').count(),0)
+  assert.equal(await page.locator('#preview').evaluate(video=>!!video.srcObject),false)
 }
 async function liveMedia(page,selector) {
   await page.waitForFunction(id=>{
@@ -77,7 +88,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 let host,guest
 try {
   // Run a disposable copy with its own data root and no native device executable.
-  for(const name of ['server.js','native.js','storage.js','package.json','public','node_modules/ws']) {
+  for(const name of ['server.js','host-auth.js','lobby.js','native.js','storage.js','package.json','public','node_modules/ws']) {
     await cp(join(source,name),join(studio,name),{recursive:true})
   }
   const data=join(dir,'data')
@@ -162,15 +173,20 @@ try {
     }
   })
   await guest.goto(url)
-  await guest.waitForFunction(()=>!document.querySelector('#create').disabled)
-  await guest.fill('#name','Guest')
-  await guest.selectOption('#quality','720')
-  await guest.tap('#enable')
+  await guestWelcome(guest)
+  await guest.fill('#guestName','Guest')
+  await guest.waitForSelector('#joinGuest:enabled')
+  await phoneLayout(guest,'Mobile guest invitation')
+  await guest.tap('#joinGuest')
+  await guest.waitForSelector('#room:visible')
   await liveMedia(guest,'#preview')
+  assert(await guest.isHidden('#welcome'))
+  for(const id of ['setup','mode','title','hostPanel','invite','closeRoom']) assert(await guest.isHidden('#'+id))
+  for(const id of ['camera','mic','quality']) await guest.waitForSelector('#'+id+':enabled')
   await phoneLayout(guest,'Mobile camera preview')
-  await guest.tap('#consent')
-  assert(await guest.isChecked('#consent'))
-  await guest.tap('#create')
+  await host.waitForFunction(()=>!document.querySelector('#record').disabled)
+  await guest.selectOption('#quality','720')
+  await guest.waitForFunction(()=>document.querySelector('#preview').videoHeight===720)
   await host.waitForFunction(()=>!document.querySelector('#record').disabled)
   await Promise.all([host,guest].map(p=>liveMedia(p,'#remote')))
   await phoneLayout(guest,'Mobile guest in room')
@@ -313,7 +329,8 @@ try {
   assert(guestFile?.complete&&guestFile.parts>1&&guestFile.bytes>0,'Local guest stop lost the guest file.')
   assert(hostFile&&hostFile.parts>0&&!hostFile.complete,'The host should still be recording.')
   await guest.tap('#leave')
-  await guest.waitForSelector('#setup:visible')
+  await guestWelcome(guest)
+  await phoneLayout(guest,'Mobile guest after leaving')
   await host.waitForFunction(()=>document.querySelector('#themStatus').innerText==='Left')
   const nextPart=base+'/tracks/'+hostFile.id+'/parts/'
   await host.waitForResponse(r=>r.ok()&&r.url().startsWith(nextPart)&&Number(r.url().slice(nextPart.length))>=hostFile.parts)

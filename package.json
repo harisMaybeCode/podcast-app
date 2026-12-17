@@ -12,6 +12,7 @@
     "test:mix": "node test/mix.js",
     "test:mutes": "node test/mutes.js",
     "test:4k": "node test/quality.js",
+    "test:welcome": "node test/welcome.js",
     "test:phone": "node test/phone-link.js",
     "test:direct": "node test/direct.js"
   },

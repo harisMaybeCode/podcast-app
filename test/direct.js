@@ -20,7 +20,7 @@ const errors=[],guestWrites=[],relayed=[]
 let proc,browser
 
 try {
-  for(const name of ['server.js','native.js','storage.js','package.json','public','node_modules/ws']) {
+  for(const name of ['server.js','host-auth.js','lobby.js','native.js','storage.js','package.json','public','node_modules/ws']) {
     await cp(join(source,name),join(studio,name),{recursive:true})
   }
   const data=join(temp,'data')
@@ -93,13 +93,15 @@ try {
     }
   })
   await guest.goto(invitation)
-  await guest.waitForFunction(()=>!document.querySelector('#create').disabled)
-  await guest.fill('#name','Test phone')
-  await guest.selectOption('#quality','720')
-  await guest.tap('#enable')
+  await guest.waitForSelector('#welcome:visible')
+  await guest.waitForSelector('#guestConsent:visible')
+  assert(await guest.isHidden('#setup')&&await guest.isHidden('#preview'))
+  await guest.fill('#guestName','Test phone')
+  await guest.tap('#joinGuest:enabled')
   await guest.waitForSelector('#preview:visible')
-  await guest.tap('#consent')
-  await guest.tap('#create')
+  await host.waitForFunction(()=>!document.querySelector('#record').disabled)
+  await guest.selectOption('#quality','720')
+  await guest.waitForFunction(()=>document.querySelector('#preview').videoHeight===720)
   await host.waitForFunction(()=>!document.querySelector('#record').disabled)
   await both(()=>document.querySelector('#remote').videoWidth>0)
   await host.click('#record')

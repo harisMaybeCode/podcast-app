@@ -209,3 +209,56 @@ i.x{--icon:url(/icons/x.svg)}
   .footnote{align-items:flex-start}
   #room .roomTitle{gap:4px}
 }
+
+/* The guest and host entrances share a single terminal window. */
+#alerts:has(#notice:not([hidden])){padding-top:16px}
+#welcome{min-height:100svh;display:grid;place-items:center;padding:32px 0;background:radial-gradient(ellipse at 38% 62%,#211410 0%,transparent 65%)}
+.welcomeWindow{width:min(980px,91vw);border:1px solid #884729;border-radius:17px;overflow:hidden;background:#0d0b0c;box-shadow:0 28px 90px #0007}
+.welcomeBar{height:46px;position:relative;display:grid;place-items:center;border-bottom:1px solid #673c28;font:13px var(--mono);letter-spacing:.03em;color:var(--soft)}
+.welcomeBar .windowBar{height:100%;padding-left:19px;gap:8px;border:0}
+.welcomeBar .windowBar span{width:11px}
+.welcomeBody{display:grid;grid-template-columns:46% 1fr}
+.welcomeArt{background:#0b090a;position:relative;overflow:hidden;min-height:min(52vw,558px)}
+.welcomeArt img{width:110%;height:auto;position:absolute;top:50%;left:50%;transform:translate(-50%,-49%);mask-image:linear-gradient(to bottom,transparent 8%,#000 13%,#000 82%,transparent 90%)}
+.welcomeContent{display:flex;flex-direction:column;justify-content:center;padding:clamp(34px,5.2vw,72px);background:#151314;border-left:1px solid #352c29}
+.welcomeContent h1{font-size:clamp(34px,3.8vw,48px);letter-spacing:-.04em}
+.welcomeContent .cursor{width:.32em;height:.75em;color:var(--accent);margin-left:.14em}
+.welcomeContent form{margin-top:30px}
+.welcomeContent form label{font-size:16px}
+.welcomeContent input:not([type=checkbox]){margin-top:9px;padding:14px 15px}
+.welcomeContent .primary{margin-top:2px}
+.finePrint{font-size:15px;line-height:1.42;color:var(--muted)}
+.switchRole{padding-top:16px;margin-top:24px;border-top:1px solid var(--line);font-size:16px;color:var(--soft)}
+.switchRole button{font-size:16px}
+.switchRole button span{font-weight:400;color:var(--soft)}
+#entryError,#waitingText,#recover{margin-top:18px}
+#entryError{color:#ffb791}
+#cancelWait{margin-top:15px}
+#waitingGuests{border-color:#915639}
+#requests>div{display:flex;align-items:center;gap:12px;padding-top:12px}
+#requests strong{margin-right:auto;overflow-wrap:anywhere}
+#requests .primary{margin:0;padding:7px 12px;width:auto;min-height:38px;white-space:nowrap;font-size:16px}
+#requests button{flex:none}
+.optional{color:var(--muted);font-weight:400}
+#rename{gap:4px;margin:12px 0}
+#signOut{white-space:nowrap}
+@media(max-width:740px){
+  #welcome{padding:18px 0}
+  .welcomeWindow{width:min(92vw,440px)}
+  .welcomeBar{height:38px;font-size:12px}
+  .welcomeBar .windowBar{padding-left:14px;gap:6px}
+  .welcomeBar .windowBar span{width:9px}
+  .welcomeBody{display:block}
+  .welcomeArt{min-height:0;aspect-ratio:3.3}
+  .welcomeArt img{width:90%;transform:translate(-50%,-24%);mask-image:linear-gradient(transparent 12%,#000 16%,#000 31%,transparent 34%),linear-gradient(to right,transparent 4%,#000 9%,#000 91%,transparent 96%);mask-composite:intersect}
+  .welcomeContent{padding:clamp(22px,6.8vw,34px);border:0;border-top:1px solid #352c29}
+  .welcomeContent h1{font-size:32px}
+  .welcomeContent form{margin-top:19px;gap:14px}
+  .switchRole{padding-top:11px;margin-top:19px}
+  .bar:has(#signOut:not([hidden])){gap:10px}
+  .bar:has(#signOut:not([hidden])) nav i{display:none}
+}
+@media(max-width:470px){
+  .bar:has(#signOut:not([hidden])) .brand span{display:none}
+  .bar:has(#signOut:not([hidden])) nav button,#signOut{font-size:14px}
+}

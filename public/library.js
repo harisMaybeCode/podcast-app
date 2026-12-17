@@ -121,7 +121,7 @@ export class Library {
     try { rooms = await this.api('/api/rooms') }
     catch (error) {
       rooms = room?.hostToken ? [room] : []
-      warning = local ? error.message : 'To see all sessions, check your connection and enter your host key in the studio.'
+      warning = local ? error.message : 'Check your connection and sign in as the host to see all sessions.'
     }
     if (!this.drawer.open || version !== this.version || this.context().guest) return
     const current = rooms.find(r => r.id === room?.id)

@@ -1,4 +1,4 @@
-// Run with STUDIO_ORIGIN=https://… and either STUDIO_KEY or STUDIO_KEY_FILE.
+// Run with STUDIO_ORIGIN=https://… and STUDIO_PASSWORD_FILE or an automation key.
 // Creates one closed test room and leaves its two recordings on the server.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
@@ -14,7 +14,7 @@ let stage='checking STUDIO_ORIGIN and the host key'
 const test4K=process.env.STUDIO_TEST_4K==='1'
 let fixtures
 
-async function participant(browser,url,name) {
+async function participant(browser,url,name,password) {
   const page=await browser.newPage()
   page.setDefaultTimeout(30000)
   await page.addInitScript(()=>{
@@ -25,10 +25,25 @@ async function participant(browser,url,name) {
   })
   const response=await page.goto(url)
   assert(response.ok() && page.url()===url)
-  await page.waitForSelector('#create:enabled')
-  await page.fill('#name',name)
-  await page.selectOption('#quality',test4K?'2160':'720')
-  await page.click('#enable')
+  await page.waitForSelector('#joinGuest:enabled')
+  assert(await page.isHidden('#title')&&await page.isHidden('#mode')&&await page.isHidden('#password'))
+  assert(await page.locator('#welcome input:visible').count()===1)
+  if(password) {
+    await page.click('#showHost')
+    assert(await page.isHidden('#title')&&await page.isHidden('#mode'))
+    await page.fill('#hostName',name)
+    await page.fill('#password',password)
+    await page.click('#signIn')
+    await page.waitForSelector('#title:visible')
+    assert(await page.inputValue('#password')==='')
+    await page.selectOption('#quality',test4K?'2160':'720')
+    await page.click('#enable')
+  } else {
+    await page.fill('#guestName',name)
+    await page.click('#joinGuest')
+    await page.waitForSelector('#room:visible')
+    assert(await page.isHidden('#title')&&await page.isHidden('#record'))
+  }
   await page.waitForSelector('#preview:visible')
   if(test4K) await page.waitForFunction(()=>{
     const video=document.querySelector('#preview')
@@ -70,14 +85,15 @@ function decode(input) {
 }
 
 async function run() {
-  const {STUDIO_ORIGIN:target,STUDIO_KEY,STUDIO_KEY_FILE}=process.env
+  const {STUDIO_ORIGIN:target,STUDIO_KEY,STUDIO_KEY_FILE,STUDIO_PASSWORD_FILE}=process.env
   const {origin,protocol}=new URL(target)
   assert(protocol==='https:' && (target===origin || target===origin+'/'))
-  assert(Boolean(STUDIO_KEY)!==Boolean(STUDIO_KEY_FILE))
-  const key=STUDIO_KEY || (await readFile(STUDIO_KEY_FILE,'utf8')).trim()
-  assert(key.length>=32 && !/\s|^STUDIO_KEY=/.test(key))
+  assert([STUDIO_KEY,STUDIO_KEY_FILE,STUDIO_PASSWORD_FILE].filter(Boolean).length===1)
+  const key=STUDIO_KEY || (await readFile(STUDIO_PASSWORD_FILE||STUDIO_KEY_FILE,'utf8')).trim()
+  assert(key.length>=(STUDIO_PASSWORD_FILE?8:32) && !/\s|^STUDIO_KEY=/.test(key))
   delete process.env.STUDIO_KEY
   delete process.env.STUDIO_KEY_FILE
+  delete process.env.STUDIO_PASSWORD_FILE
   stage='checking FFmpeg'
   execFileSync('ffmpeg',['-version'],{stdio:'ignore',timeout:5000})
   const media=[]
@@ -102,13 +118,12 @@ async function run() {
   })
   try {
     stage='opening the hosted studio and checking relay configuration'
-    host=await participant(browser,origin+'/?relay','Test host')
+    host=await participant(browser,origin+'/?relay','Test host',key)
     const config=await (await host.request.get(origin+'/api/config',{maxRedirects:0})).json()
     assert(config.local===false && config.relay===true && !config.guestOnly && config.studio==='GAH')
     stage='authenticating the host and creating a remote room'
     await host.click('#remoteMode')
     await host.fill('#title','Studio check '+(test4K?'4K ':'')+new Date().toISOString())
-    await host.fill('#key',key)
     const [created]=await Promise.all([
       host.waitForResponse(r=>r.url()===origin+'/api/rooms' && r.request().method()==='POST'),
       host.click('#create')
@@ -125,8 +140,6 @@ async function run() {
     const invite=await host.evaluate(()=>window.testInvite)
     assert(invite===origin+'/#'+new URLSearchParams({room:room.id,guest:room.guestToken}))
     const guest=await participant(browser,invite.replace('/#','/?relay#'),'Test guest')
-    await guest.check('#consent')
-    await guest.click('#create')
     assert(await guest.locator('#capacity').isHidden())
     const both=[host,guest]
     stage='verifying live audio and video over TURN in both directions'

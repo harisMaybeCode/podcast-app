@@ -2,6 +2,8 @@
 !package.json
 !package-lock.json
 !server.js
+!host-auth.js
+!lobby.js
 !native.js
 !storage.js
 !public/

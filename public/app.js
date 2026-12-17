@@ -4,16 +4,17 @@ import {Call} from './call.js'
 import {DirectTransfer} from './direct.js'
 import {MicControls} from './mics.js'
 import {Library} from './library.js'
+import {welcome} from './welcome.js'
 
 const $=id=>document.getElementById(id)
 const show=(id,yes=true)=>$(id).hidden=!yes
 const write=(id,value)=>$(id).textContent=value
 const link=new URLSearchParams(location.hash.slice(1))
-const guest=link.has('guest')
+let guest=link.has('guest'),hostSession
 const phone=matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>1
 let instance,temporaryGuest=false
-const role=guest?'guest':'host'
-const peer=guest?'host':'guest'
+let role=guest?'guest':'host'
+let peer=guest?'host':'guest'
 let local=true,relay=false,mode='remote',room,token,stream,call,socket,connected=false,peers={},skew=0
 let vaultReady=false,ready=false,joining=false,joined=false,requesting=false,callState='',audio,meterLoop
 let active,recordedId,started=false,starting,stopping=false,stopQueued,serverTake,countTimer,wake
@@ -36,6 +37,14 @@ function directReady() {
   status()
 }
 const library=new Library({vault,rows,api,context:()=>({guest,room,local}),resume})
+const entrance=welcome({
+  api,onHost:hostLogin,onGuest:guestLogin,report:note,
+  available:()=>!!hostSession&&!guest&&mode==='remote'&&!peers.guest&&!active&&!serverTake&&!joining,
+  admit:async()=>{
+    if(!joined)await join()
+    if(joined&&mode==='remote')return room.id
+  }
+})
 const deviceIds=['mic','camera','quality']
 const asSize=n=>n>=1e9?(n/1e9).toFixed(1)+' GB':(n/1e6).toFixed(1)+' MB'
 const time=()=>Math.round(Date.now()+skew)
@@ -50,14 +59,14 @@ function run(fn) {
   return (...args)=>Promise.resolve().then(()=>fn(...args)).catch(warn)
 }
 async function api(path,{token:auth,method='GET',body}={}) {
-  const credential=auth??$('key').value
+  const credential=auth??hostSession
   const headers={'X-Studio':'1'}
   if(credential) headers.Authorization='Bearer '+credential
   if(body) headers['Content-Type']='application/json'
   const response=await fetch(path,{method,headers,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(path.endsWith('/phone')?60000:15000)})
   const result=await response.json().catch(()=>null)
   if(!result) throw Error('The studio could not connect. Check the link and try again.')
-  if(!response.ok) throw Error(result.error||'Server unavailable.')
+  if(!response.ok) throw Object.assign(Error(result.error||'Server unavailable.'),{status:response.status})
   return result
 }
 async function initialRequest(path,options) {
@@ -109,6 +118,7 @@ async function checkGuestFiles() {
 function backups() {
   const all=[...rows.values()].sort((a,b)=>b.startedAt-a.startedAt)
   const pending=all.filter(r=>r.status!=='synced'||r.unsaved)
+  show('recover',guest&&all.some(row=>row.role==='guest'&&row.room===link.get('room')))
   const scope=joined&&room?all.filter(r=>r.room===room.id && r.role===role):all
   const current=scope.find(r=>r.id===recordedId) || scope.find(r=>r.status!=='synced'||r.unsaved) || scope[0]
   show('count',pending.length>0)
@@ -187,13 +197,14 @@ async function storageInfo() {
 }
 function setMode(m) {
   mode=m
+  if(hostSession)void entrance.refresh()
   backups()
   $('remoteMode').setAttribute('aria-pressed',mode==='remote')
   $('inpersonMode').setAttribute('aria-pressed',mode==='inperson')
   write('modeHelp',guest?'Your camera and microphone are private until you join.':mode==='remote'?
-    (local?'Invite a guest on another device with a temporary phone link, or test in two profiles on this Mac.':'Two cameras, two computers. Invite a guest with a private link.'):
+    (local?'Invite a guest on another device with a temporary phone link, or test in two profiles on this Mac.':'Let in a waiting guest or open a room to copy a private invitation.'):
     (local?'One camera for both speakers. Connect your Vocaster Two for separate microphone tracks.':'One camera and a shared mic mix. Use the Mac studio for separate Vocaster tracks.'))
-  write('createText',guest?'Join room':mode==='remote'?'Create room':'Set up recording')
+  write('createText',mode==='remote'?(local?'Create room':'Open room'):'Set up recording')
 }
 function release() {
   cancelAnimationFrame(meterLoop)
@@ -271,6 +282,8 @@ function render() {
   $('isolated').disabled=busy||$('isolated').dataset.detected!=='yes'
   $('rescan').disabled=busy||detecting
   $('create').disabled=joining||deviceBusy||!vaultReady||(guest&&!room)
+  $('signOut').disabled=busy||joining||joined
+  for(const id of ['remoteMode','inpersonMode']) $(id).disabled=joining
   $('closeRoom').disabled=busy
   $('leave').disabled=guest?!!(active||stopping||deviceBusy):busy
   show('enable',!hostOnly)
@@ -530,6 +543,10 @@ function handle(msg) {
       status()
       break
     case 'ice': if(call) call.ice=msg.ice; break
+    case 'title':
+      room.title=msg.title
+      write('heading',msg.title)
+      break
     case 'phoneClosed':
       phoneTest.render({enabled:false,room,active:false,connected})
       note('The temporary phone link disconnected. Keep any local files until you have a backup.')
@@ -700,6 +717,10 @@ async function enter(r) {
   write('roomTitle',mode==='remote'?'Remote session':'In-person session')
   show('room')
   show('setup',false)
+  show('editTitle',!guest)
+  show('rename',false)
+  show('signOut',false)
+  studioView(true)
   show('otherRow',mode==='remote')
   show('invite',!guest&&mode==='remote')
   show('closeRoom',!guest)
@@ -721,9 +742,9 @@ async function resume(session) {
   await enter(session)
 }
 async function join(e) {
-  e.preventDefault()
+  e?.preventDefault()
   if(!vaultReady) return note('Local backup is unavailable. Use a regular browser window with site storage enabled.')
-  if(joining) return
+  if(joining||joined||(!guest&&!local&&!hostSession)) return
   joining=true
   $('create').disabled=true
   try {
@@ -749,11 +770,13 @@ function leave(reset=true) {
   unlockScreen()
   release()
   if(!guest) room=null
-  else $('consent').checked=false
   show('room',false)
   show('capacity',false)
-  show('setup')
-  write('heading',guest?room.title:'Recording studio')
+  show('setup',!guest)
+  show('signOut',!!hostSession)
+  if(guest) {studioView(false);entrance.open(true)}
+  else $('title').value=''
+  write('heading',guest?room.title:local?'Recording studio':'Your studio')
   write('elapsed','00:00:00')
   write('phase','Standby')
   if(reset) note()
@@ -767,7 +790,75 @@ async function endRoom() {
   if(!confirm(warning)) return
   await api('/api/rooms/'+room.id+'/close',{method:'POST',token})
 }
+
+function studioView(inside) {
+  show('welcome',!inside)
+  show('studioBar',inside)
+  show('studio',inside)
+}
+function hostLogin(name,session) {
+  hostSession=session
+  $('name').value=name
+  write('heading','Your studio')
+  write('setupTitle','Session settings')
+  show('nameField',false)
+  show('signOut')
+  show('setup')
+  setMode('remote')
+  note()
+  studioView(true)
+  entrance.host(true)
+  render()
+}
+async function guestLogin(name,invitation) {
+  if(invitation) {
+    link.set('room',invitation.room)
+    link.set('guest',invitation.guest)
+    guest=true
+    role='guest'
+    peer='host'
+    // Keep the private rejoin link in the fragment, never in the request URL.
+    history.replaceState(null,'','#'+link)
+  }
+  token=link.get('guest')
+  room=await initialRequest('/api/rooms/'+encodeURIComponent(link.get('room')),{token})
+  $('name').value=name
+  await join()
+}
+function signOut() {
+  if(joined||joining)return
+  hostSession=null
+  room=token=receipts=null
+  entrance.host(false)
+  $('title').value=$('hostName').value=$('name').value=''
+  $('drawer').close()
+  $('sessions').replaceChildren()
+  library.rooms.clear()
+  release()
+  note()
+  studioView(false)
+  entrance.open(false)
+}
 async function init() {
+  $('signOut').onclick=signOut
+  $('editTitle').onclick=()=>{
+    $('roomName').value=room.title
+    show('rename')
+    show('editTitle',false)
+    $('roomName').select()
+  }
+  $('cancelRename').onclick=()=>{show('rename',false);show('editTitle')}
+  $('rename').onsubmit=event=>{
+    event.preventDefault()
+    const source=room
+    void api('/api/rooms/'+room.id+'/title',{method:'POST',token,body:{title:$('roomName').value}})
+      .then(({title})=>{
+        if(room!==source)return
+        room.title=title
+        write('heading',title)
+        $('cancelRename').click()
+      }).catch(warn)
+  }
   $('newRoom').addEventListener('submit',join)
   $('remoteMode').onclick=()=>setMode('remote')
   $('inpersonMode').onclick=()=>setMode('inperson')
@@ -793,7 +884,7 @@ async function init() {
     if(linkOpen) note('The phone link is still open. Reopen this session in Recordings to resume transfers or stop the link.')
   }
   $('closeRoom').onclick=run(endRoom)
-  $('library').onclick=$('files').onclick=run(()=>library.open())
+  $('library').onclick=$('files').onclick=$('recover').onclick=run(()=>library.open())
   $('coverButton').onclick=()=>$('cover').showModal()
   $('hideCover').onclick=()=>$('cover').close()
   $('cover').onclick=e=>{if(e.target===$('cover')) $('cover').close()}
@@ -809,12 +900,6 @@ async function init() {
       event.returnValue=true
     }
   })
-  $('name').value=guest?'':'Haris'
-  show('titleField',!guest)
-  show('mode',!guest)
-  show('consentField',guest)
-  $('consent').required=guest
-  write('setupTitle',guest?'Join session':'New session')
   $('create').disabled=true
   await vault.init()
   instance=crypto.randomUUID()
@@ -822,16 +907,15 @@ async function init() {
   if(phone) write('listeningHint','Use headphones. Keep this tab visible and your screen unlocked until the upload finishes.')
   if(temporaryGuest) write('listeningHint','Short test. Video transfers directly to the host. Use headphones and stay here until Upload complete.')
   write('location',local?'On this Mac':temporaryGuest?'Phone test':'Online studio')
-  show('keyField',!local&&!guest)
-  $('key').required=!local&&!guest
   setMode(local&&!guest?'inperson':'remote')
-  if(guest) {
-    token=link.get('guest')
-    room=await initialRequest('/api/rooms/'+encodeURIComponent(link.get('room')),{token})
-    write('heading',room.title)
-  }
   vaultReady=true
-  $('create').disabled=false
+  if(local&&!guest) {
+    $('name').value='Haris'
+    studioView(true)
+  } else {
+    studioView(false)
+    entrance.open(guest)
+  }
   render()
 }
 init().catch(warn)

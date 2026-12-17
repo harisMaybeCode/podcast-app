@@ -2,7 +2,7 @@
 
 Record a two-person interview in a browser. Each participant records locally at up to 4K while a smaller video stream carries the conversation. The host can download the two original files independently for editing.
 
-- **Remote interviews** use a private [self-hosted studio](deploy/README.md) with a permanent HTTPS address. Choose **Remote** and send the guest their invitation link.
+- **Remote interviews** use a private [self-hosted studio](deploy/README.md) with a permanent HTTPS address. Guests can join with just their name. The host chooses **Sign in** below the guest form.
 - **In-person interviews** use the Mac app for separate Vocaster Two inputs. With Node.js 22 or later, Chrome and the Swift compiler installed, double-click **Open Studio.command**. It opens [http://127.0.0.1:4197/](http://127.0.0.1:4197/) in Chrome. Keep the Terminal window open until the session and uploads finish. Only this Mac can open that address.
 
 ## Record in person
@@ -21,7 +21,7 @@ The [Mac helper](mac/README.md) records host and guest on inputs 5 and 6 at 48 k
 ## Test with your phone
 
 1. On the Mac choose **Remote** and **Enable camera & mic**. If your iPhone normally supplies video through Continuity Camera, select **MacBook Pro Camera** on the Mac to free the iPhone. Use headphones to prevent feedback. Choose **Create room** and then **Test on phone**.
-2. Scan the QR code with the iPhone and open the invitation in Safari. The guest page may take 20 seconds or longer to load. Enter a name, enable camera and mic, agree to recording and tap **Join room**. Check the actual resolution on the preview. For a first test, 720p is enough.
+2. Scan the QR code with the iPhone and open the invitation in Safari. The guest page may take 20 seconds or longer to load. Enter your name, read the recording notice and tap **Join as guest**. Allow camera and mic access. Check the actual resolution on the preview. For a first test, 720p is enough.
 3. Start a brief take from the Mac. Stop and keep both pages open until the phone says **Upload complete**. Check the two videos under **Recordings** on the Mac. Press **Stop phone link** when done. **Copy Mac-only test link** is for a second browser profile on this Mac.
 4. If disconnected, keep both tabs open and rejoin the same room and link to retry. If the link expires, use **Recordings → Save copy** on the phone in the original tab before closing it. A new QR code opens a different site that cannot access the old browser storage.
 
@@ -33,9 +33,10 @@ Use this for short, non-sensitive tests. Stay on the same Wi-Fi for the simplest
 
 Use the [self-hosted package](deploy/README.md) for a public HTTPS guest link. It needs one reachable Linux server with persistent storage, a hostname, HTTPS and a relay for networks where direct connections fail. No paid conferencing API is required. The server hosts the app, coordinates the call, can relay live media and receives the original files. The host can close the laptop after the take while a guest finishes uploading. Local mode includes a **Copy Mac-only test link** button to try both seats on the same Mac in separate Chrome profiles.
 
-1. In desktop Chrome, enter the host key on the hosted site. Choose **Remote** and **Create room**. Share only the guest link. Anyone with the link can take the guest seat. End the session to close it to new joins. A closed room still accepts pending transfers for existing takes.
-2. The guest enters their name and accepts recording before joining. The call uses a reduced video stream. Both participants record their own camera and mic locally. The host starts the take after both sides connect. Only the host can end the take for both people. Guests can choose **Stop my recording** to turn off their own camera and mic while the host continues. The guest can stay for file transfer and leave when done. Confirm both recording indicators and clap once after the countdown as a sync reference.
-3. Leave both browser tabs open until each upload completes. **Host video saved** confirms only the host track. Wait for **Upload complete** with both file sizes, then check **Recordings** for a Download button on each video. **Recordings** groups separate WebM files by take. Start offsets are estimates for editing. There is no automatic timeline assembly or drift correction.
+1. In Chrome, choose **Are you the host? Sign in**. Enter your name and password. Inside the studio, choose **Remote** or **In person**. The session title is optional. You can also use **Edit session title** in the room.
+2. For a remote interview, give your guest the main studio address. They enter their name and click **Join as guest**. Choose **Let in** next to their name. You can also choose **Open room** and then **Copy guest link**. Anyone with that private invitation can join directly. End the session to revoke it. Pending transfers can still finish.
+3. Both people allow camera and microphone access. The call uses a reduced video stream. Each browser saves its own original. Confirm both recording indicators and clap once after the countdown as a sync reference. Only the host can end the take for both people. Guests can choose **Stop my recording** to turn off their own camera and mic while the host continues.
+4. Leave both browser tabs open until each upload completes. **Host video saved** confirms only the host track. Wait for **Upload complete** with both file sizes, then check **Recordings** for a Download button on each video. **Recordings** groups separate WebM files by take. Start offsets are estimates for editing. There is no automatic timeline assembly or drift correction.
 
 ### Phone guests and 4K
 
@@ -75,6 +76,7 @@ npm run test:mix
 npm run test:mutes
 npm run test:4k
 npm run test:direct
+npm run test:welcome
 npm run e2e
 npm start
 ```

@@ -18,4 +18,6 @@ deploy/HOSTING.md
 *.part
 *.partial
 host-key
+host-password
+host-password.txt
 hashes*.json

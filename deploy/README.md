@@ -12,13 +12,17 @@ Use a dedicated Linux VPS with a public IPv4 address assigned directly to its ne
 ```sh
 sudo install -d -o 1000 -g 1000 -m 0700 /srv/gah-studio
 python3 prepare.py YOUR_STUDIO_HOSTNAME YOUR_PUBLIC_IPV4
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/..:/studio" -w /studio/deploy node:24-bookworm-slim \
+  node password.js --env private/studio.env --out private/host-password.txt
 docker compose config --quiet
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail=40 caddy turn app
 ```
 
-The generator creates fresh host and relay secrets in `private/` and refuses to replace them. Keep that folder at mode 0700. Read only the `STUDIO_KEY` line from `private/studio.env` in a private terminal and save its value in your password manager. Give guests their invitation link only.
+Keep `private/` at mode 0700. The password generator saves three random words and two digits in `private/host-password.txt` and adds a salted hash to the server environment. Store the password privately on the host’s Mac. The plaintext file is unnecessary on the server once the host has saved it. For an existing installation, run the password generator once and recreate the app container between interviews. It refuses to overwrite a password. There is no public reset form.
+
+The host signs in using the password. The browser keeps a temporary credential in memory until the tab reloads, the host signs out or the credential expires after 12 hours. The long `STUDIO_KEY` remains private for the download tool. Guests need only their name. The main address uses host approval. A room-specific link admits the guest directly.
 
 ## Check the recording path
 
@@ -28,12 +32,13 @@ Use two computers on different networks. Record a short take, interrupt the gues
 
 ## Download originals to the Mac
 
-The host can use **Recordings** in Chrome or the download tool from the project directory. For the tool, create a private directory at `~/Library/Application Support/GAH Studio` with mode 0700. Save two files inside it with mode 0600.
+The host can use **Recordings** in Chrome or the download tool from the project directory. For the Mac shortcuts, create a private directory at `~/Library/Application Support/GAH Studio` with mode 0700. Save the following files with mode 0600.
 
 - `origin` holds the studio's HTTPS origin, for example [https://studio.example.com](https://studio.example.com).
-- `host-key` holds the 64 hex characters from `STUDIO_KEY` without the variable name or a trailing newline. Double-click **Copy Host Key.command** to copy it when signing in. Replace the clipboard contents before sharing anything.
+- `host-password.txt` holds the generated sign-in password. Double-click **Copy Studio Password.command** to copy it. Replace the clipboard contents before sharing anything.
+- `host-key` holds the 64 hex characters from `STUDIO_KEY` for the download tool.
 
-Keep both files and the entire `deploy/private` directory out of version control. The command-line tool also accepts `STUDIO_ORIGIN` and `STUDIO_KEY_FILE` to select another studio. Only use an origin you control.
+Keep these files and the entire `deploy/private` directory out of version control. The command-line tool also accepts `STUDIO_ORIGIN` and `STUDIO_KEY_FILE` to select another studio. Only use an origin you control.
 
 ```sh
 node deploy/download.js --list
@@ -46,7 +51,7 @@ For a live rehearsal with generated media, install Chrome and FFmpeg and run the
 
 ```sh
 config="$HOME/Library/Application Support/GAH Studio"
-STUDIO_ORIGIN="$(cat "$config/origin")" STUDIO_KEY_FILE="$config/host-key" node test/hosted.js
+STUDIO_ORIGIN="$(cat "$config/origin")" STUDIO_PASSWORD_FILE="$config/host-password.txt" node test/hosted.js
 ```
 
 The test interrupts the first guest upload and verifies the automatic retry. Set `STUDIO_TEST_4K=1` for two generated 3840 × 2160 camera streams and resolution checks on both downloads. This mode requires ffprobe and enough processing power to encode both streams simultaneously.
