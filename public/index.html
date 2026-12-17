@@ -22,10 +22,24 @@
   <div class="welcomeWindow">
     <div class="welcomeBar" aria-hidden="true"><div class="windowBar"><span></span><span></span><span></span></div>recording studio</div>
     <div class="welcomeBody">
-      <div class="welcomeArt"><img src="/GAH-Revenue.webp" alt="Growth After Headcount" width="1024" height="1536"></div>
+      <div class="welcomeArt" data-terminal>
+        <img src="/GAH-Revenue.webp" alt="Growth After Headcount" width="1024" height="1536">
+        <div class="buildCommand" aria-hidden="true"><span>&gt;</span> <span id="buildText">build --company-size 1 --revenue $1B</span><span class="cursor"></span></div>
+        <svg id="growthChart" viewBox="0 0 450 250" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="growthColor">
+              <stop stop-color="currentColor" stop-opacity=".1"/>
+              <stop offset=".23" stop-color="currentColor"/>
+              <stop offset="1" stop-color="currentColor"/>
+            </linearGradient>
+          </defs>
+          <path id="growthLine" fill="none" stroke="url(#growthColor)" stroke-width="4" d="M0 224H51V223H97V221H119V219H135V217H149V215H165V212H180V209H194V206H207V203H218V200H231V196H243V192H254V188H265V184H273V180H284V175H294V170H302V165H312V160H320V155H328V150H336V144H344V138H351V132H358V126H365V120H372V113H379V107H386V100H392V93H398V85H404V77H410V69H416V60H422V51H427V42H432V33H437V24H441V14"/>
+          <rect id="growthTip" x="-5" y="-5" width="10" height="10" fill="currentColor" transform="translate(441 14)"/>
+        </svg>
+      </div>
       <div class="welcomeContent">
         <div id="guestPanel">
-          <h1>Welcome<span class="cursor" aria-hidden="true"></span></h1>
+          <h1><span id="greeting" aria-hidden="true"></span><span class="cursor" aria-hidden="true"></span></h1>
           <form id="guestForm">
             <label>Your name<input id="guestName" name="guestName" maxlength="48" autocomplete="given-name" placeholder="Enter your name" required></label>
             <button type="submit" class="primary" id="joinGuest" aria-describedby="guestConsent" disabled><span id="joinText">Join as guest</span><i class="arrow-right"></i></button>

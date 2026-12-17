@@ -224,6 +224,19 @@ i.x{--icon:url(/icons/x.svg)}
 .welcomeContent{display:flex;flex-direction:column;justify-content:center;padding:clamp(34px,5.2vw,72px);background:#151314;border-left:1px solid #352c29}
 .welcomeContent h1{font-size:clamp(34px,3.8vw,48px);letter-spacing:-.04em}
 .welcomeContent .cursor{width:.32em;height:.75em;color:var(--accent);margin-left:.14em}
+#guestPanel{container-type:inline-size}
+#guestPanel h1{font-size:min(clamp(34px,3.8vw,48px),13cqw);min-height:1.04em}
+/* The cover still supplies the title. Rebuild the lower half as live text
+   and a staircase so the command and curve can play independently. */
+.welcomeArt[data-terminal]{container-type:inline-size}
+.welcomeArt:not([data-terminal]) :is(.buildCommand,#growthChart){display:none}
+.welcomeArt[data-terminal] img{mask-image:linear-gradient(transparent 8%,black 13%,black 41%,transparent 45%)}
+.buildCommand{position:absolute;left:6.4%;top:calc(50% - 4.5cqw);color:var(--ivory);font:400 3.2cqw/1.35 var(--mono);font-variant-ligatures:none;letter-spacing:.015em;white-space:pre}
+.buildCommand>span:first-child,.buildCommand .cursor{color:var(--accent)}
+.buildCommand .cursor{margin-left:.18em;height:1em}
+#growthChart{position:absolute;top:calc(50% + 6cqw);left:0;width:96%;height:54cqw;color:var(--accent);overflow:visible}
+#growthLine{filter:drop-shadow(0 1px 5px #ff672b88) drop-shadow(2px 6px 15px #f9502470)}
+#growthTip{filter:drop-shadow(0 0 7px var(--accent)) drop-shadow(1px 1px 13px var(--accent))}
 .welcomeContent form{margin-top:30px}
 .welcomeContent form label{font-size:16px}
 .welcomeContent input:not([type=checkbox]){margin-top:9px;padding:14px 15px}
@@ -254,6 +267,13 @@ i.x{--icon:url(/icons/x.svg)}
   .welcomeArt img{width:90%;transform:translate(-50%,-24%);mask-image:linear-gradient(transparent 12%,#000 16%,#000 31%,transparent 34%),linear-gradient(to right,transparent 4%,#000 9%,#000 91%,transparent 96%);mask-composite:intersect}
   .welcomeContent{padding:clamp(22px,6.8vw,34px);border:0;border-top:1px solid #352c29}
   .welcomeContent h1{font-size:32px}
+  #guestPanel h1{font-size:min(32px,13cqw)}
+  .welcomeArt[data-terminal]{aspect-ratio:1.7}
+  .welcomeArt[data-terminal] img{top:14.5cqw;mask-image:linear-gradient(transparent 12%,#000 16%,#000 31%,transparent 34%),linear-gradient(to right,transparent 4%,#000 9%,#000 91%,transparent 96%)}
+  .buildCommand{left:8%;top:29.5cqw;font-size:3.42cqw}
+  #growthChart{width:93%;height:20.5cqw;top:37cqw}
+  #growthLine{stroke-width:6}
+  #growthTip{y:-9px;height:18px}
   .welcomeContent form{margin-top:19px;gap:14px}
   .switchRole{padding-top:11px;margin-top:19px}
   .bar:has(#signOut:not([hidden])){gap:10px}

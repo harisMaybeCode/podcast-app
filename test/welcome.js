@@ -11,6 +11,7 @@ import {join} from 'node:path'
 import {createServer} from 'node:tls'
 import {chromium,devices} from 'playwright-core'
 import {hashHostPassword} from '../host-auth.js'
+import {greetings,quips} from '../public/welcome.js'
 
 const dir=await mkdtemp(join(tmpdir(),'gah-welcome-'))
 const address='127.0.0.1'
@@ -18,46 +19,99 @@ const port=randomInt(42000,51000)
 const errors=[]
 let proxy,proc,browser
 
+async function checkIntro(page) {
+  const command=await page.locator('#buildText').textContent()
+  await page.reload()
+  await page.waitForSelector('#guestName:visible')
+  const frames=await page.evaluate(async greetings=>{
+    const text=document.querySelector('#buildText')
+    const chart=document.querySelector('#growthChart')
+    const line=document.querySelector('#growthLine')
+    const greeting=document.querySelector('#greeting')
+    const input=document.querySelector('#guestName')
+    const samples=[]
+    const start=performance.now()
+    let erased=false
+    while(performance.now()-start<14000) {
+      const title=greeting.textContent
+      const visible=chart.getBoundingClientRect().width>0
+      const progress=!visible?0:parseFloat(line.getAttribute('stroke-dasharray')||line.getTotalLength())/line.getTotalLength()
+      if(!title&&samples.at(-1)?.title) erased=true
+      samples.push({command:text.textContent,progress,title,top:input.getBoundingClientRect().top,disabled:input.disabled})
+      if(erased&&greetings.includes(title)) break
+      await new Promise(resolve=>requestAnimationFrame(resolve))
+    }
+    return samples
+  },greetings)
+  const first=await page.getAttribute('#greeting','data-first')
+  assert(frames.some(f=>f.command.length&&f.command.length<command.length))
+  assert(frames.some(f=>f.progress>0&&f.progress<1))
+  assert(frames.some(f=>f.title===first))
+  assert(frames.every(f=>!f.disabled && Math.abs(f.top-frames[0].top)<1),'The name field shifted or became disabled')
+  assert(frames.every(f=>f.progress===0||f.command===command),'The graph started before typing completed')
+  assert(frames.every(f=>!f.title||f.progress>=.999),'The greeting started before the graph finished')
+  assert(greetings.includes(frames.at(-1).title))
+  if(greetings.length>1) assert.notEqual(frames.at(-1).title,first)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.reload()
+  await page.waitForSelector('#guestName:visible')
+  assert.equal(await page.textContent('#buildText'),command)
+  assert.equal(await page.textContent('#greeting'),await page.getAttribute('#greeting','data-first'))
+  assert(await page.isVisible('#growthChart'))
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  console.log('Command, chart and shuffled greetings played in order. Reduced motion skipped the intro.')
+}
+
 async function waitingAnimation(page,reduced) {
   await page.waitForSelector('#waitingLine:visible')
-  const {color,underHeading,frames}=await page.evaluate(async reduced=>{
+  const {color,accent,underHeading,frames}=await page.evaluate(async ({reduced,quips})=>{
     await document.fonts.ready
     const text=document.querySelector('#waitingQuip')
     const line=document.querySelector('#waitingLine')
     const heading=document.querySelector('#waitPanel h1')
     const cancel=document.querySelector('#cancelWait')
+    const swatch=document.createElement('span')
+    swatch.hidden=true
+    swatch.style.color='var(--accent)'
+    line.append(swatch)
+    const accent=getComputedStyle(swatch).color
+    swatch.remove()
     const frames=[]
     const start=performance.now()
+    const limit=reduced?3200:8000+Math.max(...quips.map(q=>q.length))*150
+    let erased=false
     // Measure rendered text and layout in Chrome over a real animation cycle.
     // A reduced-motion guest should see one full line even after the usual pause.
     while(true) {
       const elapsed=performance.now()-start
       const value=text.textContent
+      if(!value && frames.at(-1)?.value) erased=true
       if(value!==frames.at(-1)?.value) frames.push({
         value,elapsed,height:line.getBoundingClientRect().height,
         top:cancel.getBoundingClientRect().top,overflow:document.documentElement.scrollWidth>innerWidth
       })
-      if(elapsed>(reduced?3200:12000) || value==='Maybe he’s still asleep…') break
+      if(elapsed>limit || (!reduced && erased && quips.includes(value) && elapsed-frames.at(-1).elapsed>250)) break
       await new Promise(resolve=>setTimeout(resolve,20))
     }
-    return {frames,color:getComputedStyle(text).color,
+    return {frames,color:getComputedStyle(text).color,accent,
       underHeading:line.getBoundingClientRect().top>=heading.getBoundingClientRect().bottom}
-  },reduced)
+  },{reduced,quips})
   assert(underHeading)
-  assert.equal(color,'rgb(255, 136, 88)')
+  assert.equal(color,accent)
   assert(frames.every(f=>!f.overflow && Math.abs(f.top-frames[0].top)<1 && f.height===frames[0].height),
     'Waiting text moved the controls or overflowed the phone screen')
-  const full='Maybe he’s running late…'
-  if(reduced) return assert.deepEqual(frames.map(f=>f.value),[full])
-  const pause=frames.findIndex(f=>f.value===full)
+  assert(quips.includes(frames.at(-1).value),'Expected a complete waiting line')
+  if(reduced) return assert.equal(frames.length,1,'Reduced motion should show one static quip')
+  const pause=frames.findIndex((f,i)=>frames[i+1]?.value.length<f.value.length)
   const erased=frames.findIndex((f,i)=>i>pause && !f.value)
-  assert(pause>=3 && erased>pause+3,'Missing typing or erasing steps')
+  assert(pause>=1 && erased>pause+1 && erased<frames.length-2,'Missing typing or erasing steps')
+  assert(quips.includes(frames[pause].value),'The first line was not fully typed')
   assert(frames[pause+1].elapsed-frames[pause].elapsed>=2000,'The guest could not read the full line')
-  for(let i=1;i<=erased;i++) {
+  for(let i=1;i<frames.length;i++) {
     const a=frames[i-1].value,b=frames[i].value
-    assert(i<=pause?b.startsWith(a):a.startsWith(b),'Characters did not type or erase in order')
+    assert(i<=pause || i>erased?b.startsWith(a):a.startsWith(b),'Characters did not type or erase in order')
   }
-  assert.equal(frames.at(-1).value,'Maybe he’s still asleep…')
+  if(quips.length>1) assert.notEqual(frames.at(-1).value,frames[pause].value,'Two consecutive quips were identical')
 }
 
 try {
@@ -99,10 +153,14 @@ try {
   let logins=0,requests=0,creations=0,guestStorage=0
   async function checkWelcome(page) {
     await page.waitForSelector('#joinGuest:enabled')
+    // The visible greeting rotates, but the first choice belongs to this visit.
+    const first=await page.locator('#greeting[data-first]').getAttribute('data-first')
+    assert(greetings.includes(first),'Unexpected first guest greeting')
     assert(await page.isVisible('#guestName')&&await page.isVisible('#guestConsent'))
     for(const id of ['studio','setup','mode','title','hostName','password','preview','library','hostStorage','room','waitPanel']) {
       assert(await page.isHidden('#'+id),'Unexpected initial control: '+id)
     }
+    return first
   }
   async function checkSetup() {
     await host.waitForSelector('#setup:visible')
@@ -157,6 +215,17 @@ try {
     await page.goto(origin)
     await checkWelcome(page)
   }
+  if(await guest.locator('.welcomeArt[data-terminal]').count()) {
+    await guest.waitForFunction(()=>document.querySelector('#greeting').textContent.length>0)
+    await checkIntro(guest)
+  }
+  const greeting=await host.getAttribute('#greeting','data-first')
+  await host.click('#showHost')
+  await host.click('#showGuest')
+  assert.equal(await checkWelcome(host),greeting,'Switching roles changed the first greeting')
+  await host.reload()
+  const nextGreeting=await checkWelcome(host)
+  if(greetings.length>1) assert.notEqual(nextGreeting,greeting,'Reload repeated the first greeting')
   await host.click('#showHost')
   await host.fill('#hostName','Test host')
   await host.fill('#password','incorrect')
@@ -193,13 +262,18 @@ try {
   await host.getByRole('button',{name:'Decline',exact:true}).click()
   await guest.waitForSelector('#entryError:visible')
   assert.match(await guest.innerText('#entryError'),/declined/i)
-  await guest.emulateMedia({reducedMotion:'no-preference'})
-  console.log('The orange line typed, paused and erased without shifting the layout. Reduced motion stayed static.')
+  console.log('The first greeting changed on refresh. Quips typed and erased without shifting the layout. Reduced motion stayed static.')
 
   await request('Test guest')
+  const beforeReload=await guest.textContent('#waitingQuip')
+  assert(quips.includes(beforeReload))
   const polling=polls.length
   await Promise.all([guest.waitForResponse(r=>r.url()===origin+'/api/lobby/poll' && r.ok()),guest.reload()])
   await guest.waitForSelector('#waitPanel:visible')
+  const afterReload=await guest.textContent('#waitingQuip')
+  assert(quips.includes(afterReload))
+  if(quips.length>1) assert.notEqual(afterReload,beforeReload,'Reload repeated the waiting line')
+  await guest.emulateMedia({reducedMotion:'no-preference'})
   assert.equal(await guest.inputValue('#guestName'),'Test guest')
   assert.equal(await guest.evaluate(()=>window.mediaRequests),0)
   assert(polling>0 && polls.length>polling && polls.at(-1)===polls[polling-1])

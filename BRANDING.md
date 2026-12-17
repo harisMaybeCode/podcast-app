@@ -11,7 +11,8 @@ Growth After Headcount is the example in this repository. You can change the nam
 | Icon | Replace [public/terminal.svg](public/terminal.svg). The browser tab and the studio header share this icon. |
 | Colors | In [public/studio.css](public/studio.css), change the `:root` variables. `--accent` sets the primary buttons, links and typing effect. `--bg`, `--surface` and `--ivory` control the base colors. Match `theme-color` in the HTML and the colors inside the SVG. |
 | Host name | Change the default in `signIn()` in [public/welcome.js](public/welcome.js) and in `init()` in [public/app.js](public/app.js) for the local studio. Search for `Haris` to catch the personalized joke too. |
-| Waiting room | Edit the `quips` array in [public/welcome.js](public/welcome.js). The example has 29 lines. Keep at least one nonempty string. Each line types, pauses and erases. Guests who prefer reduced motion see a static line. |
+| Entrance | In [public/index.html](public/index.html), edit the command in `#buildText`. The prompt, command and graph are decorative. The form works while the command types and the line climbs. Remove the `data-terminal` attribute from `.welcomeArt` to skip this sequence and show your cover on its own. |
+| Greetings and waiting room | In [public/welcome.js](public/welcome.js), edit `greetings` for the guest form and `quips` for the waiting room. The example has 22 greetings and 29 jokes. Each list shuffles independently. Keep at least one nonempty string in each list. Guests who prefer reduced motion see the finished artwork and a static line. |
 
 If you rename the image file, update both image paths in [public/index.html](public/index.html), both background images in [public/studio.css](public/studio.css) and the image match in `prepareGuestPage()` in [server.js](server.js). That function prepares the temporary phone test page.
 
@@ -19,7 +20,7 @@ If you rename the image file, update both image paths in [public/index.html](pub
 
 The example uses a portrait cover. The phone layout crops the title near the top, and the camera-off screen uses two different areas of the same image. Check `.welcomeArt img`, `.slate:before` and `.slate .coverType` in [public/studio.css](public/studio.css) after changing the cover.
 
-For a **square cover**, a simple alternative is to show the full image and use real text when the camera is off. For example, for a show called *The Field Notes*, save your square WebP under the existing filename, update both images’ dimensions, and replace the empty heading inside `.slateCopy` in [public/index.html](public/index.html) with the following.
+For a **square cover**, a simple alternative is to show the full image and use real text when the camera is off. For example, for a show called *The Field Notes*, save your square WebP under the existing filename and update both images’ dimensions. In [public/index.html](public/index.html), change `<div class="welcomeArt" data-terminal>` to `<div class="welcomeArt">` and replace the empty heading inside `.slateCopy` with the following.
 
 ```html
 <h2 class="coverType">The Field Notes</h2>
@@ -64,7 +65,7 @@ Append these rules to [public/studio.css](public/studio.css). They remove the po
 To change the jokes, replace the entire `quips` array in [public/welcome.js](public/welcome.js). Short lines work best on small phones.
 
 ```js
-const quips = [
+export const quips = [
   'One last mic check…',
   'The cat has the good chair.',
   'Looking for the unmute button…'
@@ -76,7 +77,7 @@ const quips = [
 1. Save your files. The server reads the interface at startup. Between sessions, stop your local server and run `npm start` again. For a hosted copy, rebuild from `deploy/` with `docker compose up -d --build --no-deps app`.
 2. Open [http://127.0.0.1:4197/](http://127.0.0.1:4197/) for a local preview. Check the header, cover dialog and camera-off screen. In **Remote** mode, use **Copy Mac-only test link** from an open room in a second browser profile to preview the guest form.
 3. On your hosted copy, open the main address from a phone. Check the guest form, wait for two messages, then let the guest in. A room-specific link skips the waiting room.
-4. If you changed the accent or the first two messages, update the matching expectations in [test/welcome.js](test/welcome.js) before running `npm run test:welcome`. That test checks the example color, timing, layout, reduced motion and reconnect behavior.
+4. Run `npm run test:welcome` with Chrome installed. The [browser test](test/welcome.js) reads your greetings, jokes and accent color. It checks the animation order, layout, reduced motion and reconnect behavior.
 
 ## Keep existing recordings accessible
 

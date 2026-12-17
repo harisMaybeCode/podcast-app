@@ -37,7 +37,7 @@ Open [http://127.0.0.1:4197/](http://127.0.0.1:4197/) on the same computer. Loca
 
 | Feature | How it works |
 | --- | --- |
-| Guest entry | A guest enters their name and waits for the host to let them in. A private room link skips the waiting room. The host signs in separately. |
+| Guest entry | The studio types a command, draws the graph and cycles through shuffled greetings. Guests can enter their name immediately. The waiting room shuffles its own jokes until the host lets the guest in. A private room link skips the wait. |
 | Recording controls | The host starts, pauses, resumes and finishes takes. A guest can leave at any time. Pausing keeps the call open. |
 | Picture and sound | Each remote participant selects a camera, microphone and resolution up to 4K at 30 fps. Check the actual capture size in the preview. Device and browser support vary. |
 | Local backup | The browser saves small pieces in IndexedDB and retries interrupted uploads. The host sees when both files have arrived. [Recover a take](docs/recording.md#recover-a-take). |
