@@ -3,12 +3,13 @@ import { gzipSync } from 'node:zlib'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, readdirSync } from 'node:fs'
-import { statfs } from 'node:fs/promises'
+import { statfs, rm, unlink, lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { resolve, join, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer, WebSocket } from 'ws'
 import { Storage } from './storage.js'
+import { Exports } from './exports.js'
 import { Vocaster } from './native.js'
 import { createHostAuth } from './host-auth.js'
 import { createLobby } from './lobby.js'
@@ -30,10 +31,13 @@ const secretFile=join(data,'room.key')
 if (!existsSync(secretFile)) writeFileSync(secretFile,randomBytes(32),{flag:'wx'})
 const key=readFileSync(secretFile)
 const media = new Storage(data)
+const exports = new Exports(data,media)
 const native = new Vocaster(data,local && process.env.DISABLE_VOCASTER!=='1')
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const rooms=new Map()
 const channels=new Map()
+const deleting=new Set()
+const transfers=new Map()
 // Phone tests have their own loopback listener. Its scope is assigned by
 // this process, never by a Host header or a client-supplied forwarding header.
 const phones=new Map()
@@ -129,7 +133,75 @@ function validCookie(req,id) {
   const [expires,sign]=(c||'').slice(9).split('.')
   return +expires>Date.now() && eq(sign,token(id,'download'+expires))
 }
+function blockedProject(r) {
+  const c=channels.get(r.id)
+  if(r.activeTake||c?.active||c?.starting||native.session?.room===r.id) return 'Finish the recording first.'
+  if(c && Object.keys(c.clients).length) return 'Leave or end the session before deleting.'
+  if(phones.has(r.id)) return 'Stop the phone link first.'
+  if(exports.busy(r.id)) return 'Wait for exports to finish.'
+  if(transfers.has(r.id)) return 'Wait for file transfers to finish.'
+}
+async function projectInfo(r) {
+  const tracks=(await media.list(r.id)).filter(t=>!t.archived).sort((a,b)=>a.id.localeCompare(b.id))
+  const wav=(await Promise.all(r.takes.filter(t=>t.isolated).map(t=>native.files(r.id,t.id)))).flat()
+  const files=await exports.files(r.id)
+  const bytes=[...tracks,...files].reduce((n,t)=>n+t.bytes,0)+wav.reduce((n,f)=>n+f.size,0)
+  const reason=blockedProject(r)
+  const revision=digest(JSON.stringify([r,tracks,wav,files])).toString('hex')
+  return {bytes,takes:r.takes.length,tracks:tracks.length,wav:wav.length,exports:files.length,
+    incomplete:tracks.filter(t=>!t.complete).length,canDelete:!reason,reason,revision}
+}
+
+async function deleteProject(r,revision) {
+  const id=r.id
+  if(!uuid.test(id)||rooms.get(id)!==r) fail(404,'Room not found.')
+  const reason=blockedProject(r)
+  if(reason || deleting.has(id)) fail(409,reason||'This project is being removed.')
+  // Reserve this one project before rechecking the confirmation snapshot.
+  // An upload, invite, export or socket cannot race the filesystem changes.
+  deleting.add(id)
+  try {
+    const current=await projectInfo(r)
+    if(!current.canDelete||!eq(revision,current.revision)) fail(409,'Project changed. Refresh Recordings and review it again.')
+    const dirs=[media.root,native.dir,exports.dir]
+    for(const dir of dirs) {
+      const info=await lstat(dir).catch(e=>{if(e.code!=='ENOENT')throw e})
+      if(info&&!info.isDirectory()) fail(409,'Unexpected project storage path.')
+    }
+    // Only the three application-managed subdirectories for this UUID.
+    // User downloads and other projects are deliberately outside this set.
+    for(const dir of dirs) await rm(join(dir,id),{recursive:true,force:true})
+    await unlink(join(roomsPath,id+'.json'))
+    clearTimeout(channels.get(id)?.expire)
+    channels.delete(id)
+    lobby.clearRoom(id)
+    rooms.delete(id)
+    return {ok:true}
+  } finally {
+    media.forget(id)
+    deleting.delete(id)
+  }
+}
+
 async function route(req,res,scope) {
+  const [,api,collection,id,action,track,verb]=new URL(req.url,origin).pathname.split('/')
+  if(api!=='api'||collection!=='rooms'||!rooms.has(id)) return handleRequest(req,res,scope)
+  if(deleting.has(id)) fail(409,'This project is being removed.')
+  // Listing a take and checking its export options can happen together. Only
+  // writes and file transfers should disable deletion during that refresh.
+  const reading=req.method==='GET'||req.method==='HEAD'
+  const file=track&&verb&&['wav','tracks','exports'].includes(action)
+  if(action==='project'||reading&&!file) return handleRequest(req,res,scope)
+  transfers.set(id,(transfers.get(id)||0)+1)
+  try { return await handleRequest(req,res,scope) }
+  finally {
+    const n=transfers.get(id)-1
+    if(n) transfers.set(id,n)
+    else transfers.delete(id)
+  }
+}
+
+async function handleRequest(req,res,scope) {
   if (!okOrigin(req,scope?scope.origin:origin)) fail(403,'Check the studio address.')
   const path=new URL(req.url,origin).pathname
   const get=req.method==='GET'
@@ -169,7 +241,7 @@ async function route(req,res,scope) {
       const {id,admit,room}=await readJson(req)
       if(admit) {
         const r=rooms.get(room), c=channels.get(room)
-        if(!r||r.closed||r.mode!=='remote') fail(409,'Open a remote room first.')
+        if(!r||deleting.has(room)||r.closed||r.mode!=='remote') fail(409,'Open a remote room first.')
         if(c?.clients.guest||r.activeTake||c?.active||c?.starting) fail(409,'This room is busy.')
       }
       lobby.decide(id,admit,room,admit?token(room,'guest'):null)
@@ -177,10 +249,14 @@ async function route(req,res,scope) {
     }
     fail(404,'Unknown route.')
   }
-  if (path==='/api/rooms') {
+  if (path==='/api/rooms'||path==='/api/storage') {
     // Loopback only. A custom header and strict Host/Origin checks prevent cross-site requests.
     if (req.headers['x-studio']!=='1' || (!local && !auth.valid(bearer))) fail(401,'Sign in as the host.')
-    if (get) return json(res,[...rooms.values()].reverse().map(hostView))
+    if(path==='/api/storage') {
+      if(!get) fail(405,'Use GET for storage information.')
+      return json(res,await media.space())
+    }
+    if (get) return json(res,[...rooms.values()].sort((a,b)=>b.created-a.created).map(hostView))
     if (post) {
       const {mode,title}=await readJson(req)
       if(!['remote','inperson'].includes(mode)) fail(400,'Choose a recording mode.')
@@ -198,11 +274,12 @@ async function route(req,res,scope) {
   if(!scope && download && validCookie(req,id) && uuid.test(track)) {
     if(action==='tracks' && verb==='download') return media.serve(id,track,req,res)
     if(action==='wav' && ['guest','host'].includes(verb)) return native.serve(id,track,verb,res)
+    if(action==='exports' && verb && index===undefined && !bearer) return exports.serve(r,track,verb,req,res)
   }
   if (!role || role==='guest' && r.mode!=='remote') fail(403,'Invalid studio link.')
   if(get && !action) {
     if (role==='guest' && r.closed) fail(410,'This session has ended. Pending uploads will still resume.')
-    return json(res,role==='host'?hostView(r):{id,title:r.title,mode:r.mode})
+    return json(res,role==='host'?hostView(r):{id,title:r.title,mode:r.mode,activeTake:r.activeTake})
   }
   // The temporary site only needs guest UI, room metadata and signalling.
   // The phone transfers its originals over the WebRTC data channel.
@@ -224,6 +301,22 @@ async function route(req,res,scope) {
     }
   }
   if(role!=='host') fail(403,'Host only.')
+  if(action==='project' && verb===undefined) {
+    if(get&&!track) return json(res,await projectInfo(r))
+    if(post&&track==='delete') {
+      const {revision}=await readJson(req)
+      return json(res,await deleteProject(r,revision))
+    }
+  }
+  if(action==='exports' && uuid.test(track)) {
+    if(get && !verb && index===undefined) return json(res,await exports.list(r,track))
+    if(post && verb && index==='remove') return json(res,await exports.clear(r,track,verb))
+    if(post && verb && index===undefined) {
+      if(r.activeTake===track||channels.get(id)?.active?.id===track) fail(409,'Finish recording first.')
+      const state=await exports.prepare(r,track,verb)
+      return json(res,state,state.status==='ready'?200:202)
+    }
+  }
   if(post && action==='title') {
     const {title}=await readJson(req)
     if(r.closed||typeof title!=='string'||!title.trim()||title.length>96) fail(400,'Enter a session title of up to 96 characters.')
@@ -457,7 +550,7 @@ async function start(r,c,ws,request) {
     setTimeout(()=>{
       if(c.active===take && (!c.clients.host?.recording ||
           (r.mode==='remote'&&!c.guestLeft&&!c.clients.guest?.stopped&&!c.clients.guest?.recording)))
-        broadcast(r.id,{type:'warning',message:'Missing recording confirmation. Check both recording indicators.'})
+        broadcast(r.id,{type:'warning',code:'missingRecording',message:'Missing recording confirmation. Check both recording indicators.'})
     },6500).unref()
   } catch(err) {
     native.stop(r.id)
@@ -480,7 +573,7 @@ wss.on('connection',ws=>{
       r=rooms.get(msg.room)
       role=r && roleOf(r.id,msg.token)
       if(ws.scope && (msg.room!==ws.scope.id || role!=='guest' || !ws.scope.origin)) return ws.close(4001,'Guest only')
-      if(msg.type!=='join'||!role||r.closed||(role==='guest'&&r.mode!=='remote')) return ws.close(4001,'Invalid link')
+      if(msg.type!=='join'||!role||deleting.has(r.id)||r.closed||(role==='guest'&&r.mode!=='remote')) return ws.close(4001,'Invalid link')
       clearTimeout(limit)
       c=channels.get(r.id) || {clients:{},active:r.activeTake ? r.takes.find(t=>t.id===r.activeTake) : null}
       const old=c.clients[role]

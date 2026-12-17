@@ -148,10 +148,13 @@ try {
   await a.waitForFunction(id => rows[id]?.parts >= 1, first)
   const b = await openVault()
   assert.equal(await b.evaluate(id => rows[id].status, first), 'recording')
+  await assert.rejects(b.evaluate(() => vault.canRemoveProject('demo')), /Finish recording/)
+  await assert.rejects(b.evaluate(() => vault.removeProject('demo')), /Finish recording/)
   await a.waitForFunction(id => rows[id]?.parts >= 2, first)
   const stopped = await a.evaluate(() => vault.stop())
   assert.equal(stopped.status, 'pending')
   await assert.rejects(a.evaluate(id => vault.remove(id), first), /complete server copy/)
+  await assert.rejects(a.evaluate(() => vault.canRemoveProject('demo')), /finish uploading/)
   await a.close()
   await b.close()
   offline = false
@@ -405,8 +408,66 @@ try {
   assert(await d.evaluate(() => {window.fetch = realFetch; return waiting.aborted}))
   assert.equal(retryCount, before)
   assert.deepEqual(finished.get(conflict).file, finished.get(stalled).file)
-  await other.close()
   console.log('Passed terminal conflict stop and cross-tab retry of a stuck worker without duplicate uploads.')
+
+  const project = await d.evaluate(async () => {
+    const room = crypto.randomUUID()
+    const ids = []
+    for (let i=0; i<4; i++) {
+      const id = crypto.randomUUID()
+      ids.push(id)
+      const n = i === 2 ? 0 : 2
+      await vault.change(id, (_, parts) => {
+        for (let p=0; p<n; p++) parts.put(new Uint8Array([i,p]).buffer, [id,p])
+        return {id, room:i === 3 ? room + '-other' : room, role:i === 1 ? 'guest' : 'host',
+          parts:n, uploaded:n, bytes:2*n, status:n ? 'synced' : 'error'}
+      })
+    }
+    return {room, ids}
+  })
+  await other.waitForFunction(({ids}) => ids.every(id => rows[id]), project)
+  assert(await d.evaluate(({room}) => vault.canRemoveProject(room), project))
+  // Change the real database without broadcasting, as if a session had
+  // changed on another tab while the host was waiting for the server.
+  await other.evaluate(async ({room,ids}) => {
+    const tx = (await vault.database()).transaction('tracks','readwrite')
+    tx.objectStore('tracks').put({id:ids[1], room, parts:2, bytes:4, uploaded:1, status:'pending'})
+    await new Promise(resolve => {tx.oncomplete = resolve})
+  }, project)
+  await assert.rejects(d.evaluate(({room}) => vault.canRemoveProject(room), project), /finish uploading/)
+  await assert.rejects(d.evaluate(({room}) => vault.removeProject(room), project), /finish uploading/)
+  await d.evaluate(async ({ids}) => {
+    await vault.change(ids[1], row => ({...row,status:'synced',uploaded:2}))
+  }, project)
+  // Abort halfway through a multi-row operation. No notifications or data
+  // removal should survive the transaction rollback.
+  await assert.rejects(d.evaluate(async ({room}) => {
+    const remove = IDBObjectStore.prototype.delete
+    let count = 0
+    IDBObjectStore.prototype.delete = function (...args) {
+      if (this.name === 'tracks' && ++count === 2) throw Error('Synthetic deletion failure')
+      return remove.apply(this,args)
+    }
+    try { await vault.removeProject(room) }
+    finally { IDBObjectStore.prototype.delete = remove }
+  }, project), /Synthetic deletion failure/)
+  assert(await d.evaluate(async ({ids}) => {
+    for (const id of ids) {
+      if (!rows[id] || !await stored('tracks', id)) return false
+      if (id !== ids[2] && !await stored('parts',[id,1])) return false
+    }
+    return true
+  }, project))
+  assert(await d.evaluate(({room}) => vault.removeProject(room), project))
+  await Promise.all([other,d].map(p => p.waitForFunction(({ids}) =>
+    ids.slice(0,3).every(id => !rows[id]) && !!rows[ids[3]], project)))
+  assert(await d.evaluate(async ({ids}) => {
+    for (const id of ids.slice(0,3)) {
+      if (await stored('tracks',id) || await stored('parts',[id,0]) || await stored('parts',[id,1])) return false
+    }
+    return !!await stored('tracks',ids[3]) && !!await stored('parts',[ids[3],1])
+  }, project))
+  console.log('Passed manual project deletion with live preflight, atomic rollback, exact room filtering and notification in both tabs.')
 
   const fifth = await d.evaluate(() => begin())
   await d.waitForFunction(id => rows[id]?.parts >= 1, fifth)
@@ -420,6 +481,8 @@ try {
   await d.waitForFunction(id => rows[id]?.status === 'synced' && rows[id].unsaved, fifth)
   assert.equal(finished.get(fifth).meta.interrupted, true)
   await assert.rejects(d.evaluate(id => vault.remove(id), fifth), /unsaved/)
+  await assert.rejects(d.evaluate(() => vault.canRemoveProject('demo')), /unsaved/)
+  await assert.rejects(other.evaluate(() => vault.removeProject('demo')), /unsaved/)
   const emergencySize = await d.evaluate(async id => {
     let bytes = 0
     window.showSaveFilePicker = async () => ({
@@ -429,6 +492,8 @@ try {
     return bytes
   }, fifth)
   assert(emergencySize > finished.get(fifth).file.length)
+  assert(await other.evaluate(() => vault.canRemoveProject('demo')))
+  await other.close()
   console.log('Passed disk failure stop and emergency export of the unwritten end.')
   assert.deepEqual(browserErrors, [])
 } finally {

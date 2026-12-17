@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, readdir, rename, stat, statfs, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { Readable } from 'node:stream'
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const CHUNK = /^(\d+)\.(\d+)\.([a-f0-9]{64})\.part$/
@@ -125,7 +126,7 @@ async function loadTrack(dir, room, id) {
   return track
 }
 
-function byteRange(header, size) {
+export function byteRange(header, size) {
   if (!header) return [0, size - 1]
   const match = /^bytes=(\d*)-(\d*)$/i.exec(header)
   if (!match || (!match[1] && !match[2])) return null
@@ -193,6 +194,16 @@ export class Storage {
         ? 0 : Math.max(0, this.#maxBytes - state.bytes)
       return {serverBytes, roomBytes: Math.min(remaining, serverBytes)}
     })
+  }
+
+  async space() {
+    const disk = await statfs(dirname(this.root))
+    const freeBytes = disk.bavail * disk.bsize
+    return {freeBytes, totalBytes:disk.blocks * disk.bsize, serverBytes:Math.max(0, freeBytes - this.#reserve)}
+  }
+
+  forget(room) {
+    this.#rooms.delete(uuid(room))
   }
 
   async put({ room, id, role, take, index, hash, body }) {
@@ -283,15 +294,39 @@ export class Storage {
     return this.#withRoom(room, state => Array.from(state.tracks.values(), summary))
   }
 
-  async serve(room, id, req, res) {
+  async #completeTrack(room, id) {
     uuid(id)
-    const track = await this.#withRoom(room, state => {
+    return this.#withRoom(room, state => {
       const t = state.tracks.get(id)
       if (!t) throw error(404, 'Unknown recording.')
       if (t.archived) throw error(410, 'The host has archived this recording.')
       if (!summary(t).complete) throw error(409, 'Recording is still uploading.')
       return t
     })
+  }
+
+  // Exports and original downloads both check every part as it is read.
+  // Stream to the encoder without joining a second copy of the input on disk.
+  async *#chunks(track, start, end) {
+    let offset = 0
+    for (let i = 0; offset <= end; i++) {
+      const part = track.parts.get(i)
+      if (offset + part.size > start) {
+        const buf = await readFile(join(track.dir, part.name))
+        if (buf.length !== part.size || digest(buf) !== part.hash) throw new Error('Corrupt recording part.')
+        yield buf.subarray(Math.max(start - offset, 0), end + 1 - offset)
+      }
+      offset += part.size
+    }
+  }
+
+  async source(room, id) {
+    const track = await this.#completeTrack(room, id)
+    return Readable.from(this.#chunks(track, 0, track.bytes - 1), {objectMode:false})
+  }
+
+  async serve(room, id, req, res) {
+    const track = await this.#completeTrack(room, id)
     const { bytes, mime } = track.done.meta
     const type = mime.split(';')[0].trim().toLowerCase()
     const filename = `${track.owner.role}-${track.owner.take}-${id.slice(0, 8)}.${type.split('/')[1]}`
@@ -312,19 +347,7 @@ export class Storage {
       'Content-Length': end - start + 1,
     })
     if (req.method === 'HEAD') return res.end()
-    async function* read() {
-      let offset = 0
-      for (let i = 0; offset <= end; i++) {
-        const part = track.parts.get(i)
-        if (offset + part.size > start) {
-          const buf = await readFile(join(track.dir, part.name))
-          if (buf.length !== part.size || digest(buf) !== part.hash) throw new Error('Corrupt recording part.')
-          yield buf.subarray(Math.max(start - offset, 0), end + 1 - offset)
-        }
-        offset += part.size
-      }
-    }
-    try { await pipeline(read(), res) }
+    try { await pipeline(this.#chunks(track, start, end), res) }
     catch (e) { if (e.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw e }
   }
 }

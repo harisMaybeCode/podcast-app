@@ -23,7 +23,7 @@ let proc,browser,page
 async function setup() {
   const swift=['Capture.swift','WAV.swift','Tests/Synthetic.swift','main.swift']
   // Deliberately exclude mac/bin, recordings, credentials and any local state.
-  for(const name of ['server.js','host-auth.js','lobby.js','storage.js','native.js','package.json','public','node_modules/ws',
+  for(const name of ['server.js','host-auth.js','lobby.js','storage.js','exports.js','render.js','native.js','package.json','public','node_modules/ws',
       ...swift.map(f=>'mac/'+f)]) {
     await cp(join(source,name),join(studio,name),{recursive:true})
   }

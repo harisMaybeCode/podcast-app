@@ -20,7 +20,7 @@ const errors=[],guestWrites=[],relayed=[]
 let proc,browser
 
 try {
-  for(const name of ['server.js','host-auth.js','lobby.js','native.js','storage.js','package.json','public','node_modules/ws']) {
+  for(const name of ['server.js','host-auth.js','lobby.js','native.js','storage.js','exports.js','render.js','package.json','public','node_modules/ws']) {
     await cp(join(source,name),join(studio,name),{recursive:true})
   }
   const data=join(temp,'data')

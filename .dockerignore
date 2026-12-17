@@ -6,5 +6,7 @@
 !lobby.js
 !native.js
 !storage.js
+!exports.js
+!render.js
 !public/
 !public/**

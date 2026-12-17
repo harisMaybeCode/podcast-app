@@ -1,14 +1,87 @@
 const $=id=>document.getElementById(id)
 const show=(id,yes=true)=>$(id).hidden=!yes
+const waitingKey='gah-waiting'
+const quips=[
+  'Maybe he’s running late…',
+  'Maybe he’s still asleep…',
+  'Maybe he’s surfing?',
+  'Maybe he’s in the shower?',
+  'His coffee needs a coffee.',
+  'He’s ironing half a shirt.',
+  'He’s in an all-hands of one.',
+  'He’s rehearsing a casual hello.',
+  'His AI booked him twice.',
+  'His mic has stage fright.',
+  'He’s moving laundry out of shot.',
+  'He’s on hold with himself.',
+  'The cat has the good chair.',
+  'He’s waiting for board approval.',
+  'The board is also Haris.',
+  'He’s fixing his 4K hair.',
+  'He’s naming a file final_v9.',
+  'He’s untangling wireless earbuds.',
+  'One person. Six calendars.',
+  'He’s looking for a quiet snack.',
+  'His AI agent hired a human.',
+  'He’s on take 12 of “welcome”.',
+  'He’s muting the neighbour’s dog.',
+  'He’s giving himself a raise.',
+  'He’s looking for the right tab.',
+  'His camera prefers the ceiling.',
+  'He’s still counting “one, two”…',
+  'His one-person team is split.',
+  'Maybe he’s making more coffee?'
+]
+
+function startQuips() {
+  const text=$('waitingQuip')
+  const motion=matchMedia('(prefers-reduced-motion: reduce)')
+  let timer,index=0,length=0,erasing=false
+  function type() {
+    length+=erasing?-1:1
+    text.textContent=quips[index].slice(0,length)
+    if(length===quips[index].length) {
+      erasing=true
+      timer=setTimeout(type,2600)
+    } else if(!length) {
+      index=(index+1)%quips.length
+      erasing=false
+      timer=setTimeout(type,260)
+    } else timer=setTimeout(type,erasing?24:55)
+  }
+  function reset() {
+    clearTimeout(timer)
+    length=0
+    erasing=false
+    if(motion.matches) text.textContent=quips[index]
+    else type()
+  }
+  reset()
+  motion.addEventListener('change',reset)
+  return ()=>{
+    clearTimeout(timer)
+    motion.removeEventListener('change',reset)
+    text.textContent=''
+  }
+}
+
+function savedRequest() {
+  try {
+    const saved=JSON.parse(sessionStorage.getItem(waitingKey))
+    if(typeof saved?.ticket==='string' && saved.ticket && typeof saved.name==='string' && saved.name.trim()) return saved
+  } catch {} // Joining still works if browser storage is disabled.
+}
 
 export function welcome({api,onGuest,onHost,admit,available,report}) {
   const post=(path,body)=>api('/api/'+path,{method:'POST',body})
-  let ticket,waitingTimer,listTimer,busy=false,deciding=false,activeList=false,revision=0,invited=false
+  let ticket,waitingTimer,stopQuips,listTimer,busy=false,deciding=false,activeList=false,revision=0,invited=false
   function message(text='') {
     $('entryError').textContent=text
     show('entryError',!!text)
   }
   function panel(name) {
+    stopQuips?.()
+    stopQuips=name==='wait'?startQuips():null
     for(const id of ['guest','host','wait']) show(id+'Panel',name===id)
     message()
   }
@@ -53,18 +126,30 @@ export function welcome({api,onGuest,onHost,admit,available,report}) {
     catch(error) { message(error.message) }
     finally { loading(false); $('joinText').textContent='Join as guest' }
   }
+  function wait(current,name) {
+    ticket=current
+    $('guestName').value=name
+    try { sessionStorage.setItem(waitingKey,JSON.stringify({ticket,name})) } catch {}
+    panel('wait')
+    void poll(ticket,name)
+  }
+  function clearRequest() {
+    clearTimeout(waitingTimer)
+    ticket=null
+    try { sessionStorage.removeItem(waitingKey) } catch {}
+  }
   async function poll(current,name) {
     try {
       const result=await post('lobby/poll',{ticket:current})
       if(ticket!==current)return
       if(result.status==='admitted') {
-        ticket=null
+        clearRequest()
         invited=true
         show('hostPrompt',false)
         return connect(name,result)
       }
       if(result.status==='declined') {
-        ticket=null
+        clearRequest()
         guestForm()
         return message('The host declined this request.')
       }
@@ -72,7 +157,7 @@ export function welcome({api,onGuest,onHost,admit,available,report}) {
     } catch(error) {
       if(ticket!==current)return
       if(error.status===410) {
-        ticket=null
+        clearRequest()
         guestForm()
         return message('Your request expired. Please join again.')
       }
@@ -81,9 +166,8 @@ export function welcome({api,onGuest,onHost,admit,available,report}) {
     waitingTimer=setTimeout(()=>poll(current,name),1800)
   }
   $('cancelWait').onclick=()=>{
-    clearTimeout(waitingTimer)
     if(ticket) void post('lobby/cancel',{ticket}).catch(()=>{})
-    ticket=null
+    clearRequest()
     guestForm()
   }
   $('guestForm').onsubmit=async event=>{
@@ -96,9 +180,7 @@ export function welcome({api,onGuest,onHost,admit,available,report}) {
     loading(true)
     try {
       const result=await post('lobby/request',{name})
-      ticket=result.ticket
-      panel('wait')
-      void poll(ticket,name)
+      wait(result.ticket,name)
     } catch(error) { message(error.message) }
     finally { loading(false) }
   }
@@ -165,9 +247,15 @@ export function welcome({api,onGuest,onHost,admit,available,report}) {
   return {
     open(hasInvitation) {
       invited=hasInvitation
-      panel('guest')
       show('hostPrompt',!invited)
       loading(false)
+      if(invited) clearRequest()
+      else {
+        if(ticket) return
+        const saved=savedRequest()
+        if(saved) return wait(saved.ticket,saved.name)
+      }
+      panel('guest')
     },
     host(signedIn) {
       activeList=signedIn

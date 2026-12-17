@@ -46,11 +46,229 @@ function button(label, icon, action) {
   return el
 }
 
+function projectActions(library, room) {
+  const panel = node('div',null,'projectActions')
+  const info = node('div')
+  const total = node('strong','Checking project size…','projectSize')
+  const reason = node('small')
+  reason.setAttribute('role','status')
+  const remove = node('button',null,'text deleteProject')
+  remove.type = 'button'
+  remove.disabled = true
+  remove.append(node('i',null,'trash-2'),'Delete project')
+  info.append(total,reason)
+  panel.append(info,remove)
+  let project, problem, deleting = false, checking = false, writes = 0, revision = 0
+  const active = () => panel.isConnected && panel.closest('details[data-session]')?.open &&
+    library.drawer.open && !library.context().guest
+
+  function update() {
+    const unsynced = [...library.rows.values()].find(row => row.room === room.id &&
+      (row.unsaved || (row.status !== 'synced' && !(row.status === 'error' && !row.parts && !row.bytes))))
+    const blocked = project?.canDelete !== true || project.revision == null
+    const note = problem || (blocked && project ? project.reason || 'This project cannot be deleted yet.'
+      : unsynced?.unsaved ? 'Save the unsaved recording on this device first.'
+      : unsynced ? 'Finish uploading the recordings on this device first.' : '')
+    remove.disabled = checking || deleting || writes > 0 || blocked || !!unsynced
+    if (reason.textContent !== note) reason.textContent = note
+  }
+  async function refresh() {
+    if (!active()) return
+    const check = ++revision
+    checking = true
+    remove.disabled = true
+    try {
+      const current = await library.api(path(room) + '/project',{token:room.hostToken})
+      if (check !== revision || !active()) return
+      project = current
+      problem = ''
+      total.textContent = size(project.bytes) + ' in studio · ' + project.takes + (project.takes === 1 ? ' take' : ' takes')
+    } catch (error) {
+      if (check !== revision || !active()) return
+      project = null
+      total.textContent = 'Project size unavailable'
+      problem = (error.message || 'Could not check the project.') + ' Refresh to try again.'
+    }
+    checking = false
+    update()
+    if (!remove.disabled) return project
+  }
+  remove.onclick = async () => {
+    if (remove.disabled || !active()) return
+    message()
+    // Recheck the scope before confirming. The server must reject a stale revision.
+    const current = await refresh()
+    if (!current || !active()) return
+    const partials = current.incomplete > 0 ? 'This includes ' + current.incomplete +
+      (current.incomplete === 1 ? ' incomplete upload. ' : ' incomplete uploads. ') : ''
+    const revoke = !room.closed && room.mode === 'remote' ? 'The guest link will stop working. ' : ''
+    if (!confirm('Permanently delete “' + room.title + '” from ' + when(room.created) + ' (' + size(current.bytes) + ')?\n\n' +
+      'This deletes all takes, videos, audio files and exports for this project from the studio, ' +
+      'plus its synced copies in this browser on this device. ' + partials + revoke + '\n\n' +
+      'Downloaded files and copies on other devices stay untouched. This cannot be undone.')) return
+    deleting = true
+    update()
+    try {
+      await library.deleteProject(room,current.revision)
+    } catch (error) {
+      deleting = false
+      if (!active()) return
+      await refresh()
+      reason.textContent = error.message || 'Could not delete the project. Refresh to try again.'
+      return
+    }
+    panel.closest('details[data-session]')?.remove()
+    for (const key of library.openExports) {
+      if (key.startsWith(path(room) + '/exports/')) library.openExports.delete(key)
+    }
+    await library.refresh()
+  }
+  function writing(started) {
+    writes += started ? 1 : -1
+    if (writes) update()
+    else void refresh()
+  }
+  return {panel,refresh,update,writing}
+}
+
+function takeExports(library, room, take, number, project) {
+  const remote = room.mode === 'remote'
+  const layout = remote ? 'Side by side' : 'Single camera'
+  const formats = {
+    host: ['WAV', remote ? 'Host audio' : 'Audio track'],
+    guest: ['WAV', 'Guest audio'],
+    mix: ['MP3', remote ? 'Both voices' : 'Audio track'],
+    video: ['MP4', '1080p video', layout],
+    video4k: ['MP4', '4K video', layout + ' · Large file, slow to prepare']
+  }
+  const suffix = '/exports/' + encodeURIComponent(take.id)
+  const endpoint = path(room) + suffix
+  const panel = node('details',null,'takeExports')
+  panel.dataset.take = take.id
+  const summary = node('summary')
+  summary.append(node('i',null,'audio-lines'),node('span','Audio & video exports'),
+    node('small','WAV · MP3 · MP4'),node('i',null,'chevron-down'))
+  summary.setAttribute('aria-label','Audio & video exports for take ' + number)
+  const list = node('div',null,'exportList')
+  const notice = node('p',null,'exportNotice')
+  notice.setAttribute('role','status')
+  panel.append(summary,node('p','Exports are created only when requested and stay until you remove them. Originals stay untouched.'),notice,list)
+
+  const active = () => panel.isConnected && panel.open && panel.closest('details[data-session]')?.open &&
+    library.drawer.open && !library.context().guest
+  const pending = new Set()
+  let timer, revision = 0, preparing = false
+  async function changeExport(kind, remove = false) {
+    if (!active() || pending.has(kind)) return
+    const [format,title] = formats[kind]
+    if (remove && !confirm('Remove the ' + title + ' ' + format + ' export for take ' + number +
+      '? Your original recordings will stay untouched.')) return
+    pending.add(kind)
+    project.writing(true)
+    try {
+      await library.api(endpoint + '/' + kind + (remove?'/remove':''),{method:'POST',token:room.hostToken})
+    } finally {
+      pending.delete(kind)
+      await refresh()
+      project.writing(false)
+    }
+  }
+
+  function render(item) {
+    const {kind,status,bytes} = item
+    const [format,title,description] = formats[kind]
+    let row = list.querySelector('[data-kind="' + kind + '"]')
+    if (!row) {
+      row = node('div',null,'exportRow')
+      row.dataset.kind = kind
+      row.setAttribute('aria-live','polite')
+      row.setAttribute('aria-atomic','true')
+      list.append(row)
+    }
+    // Keep focus on unrelated actions while other exports progress.
+    const state = JSON.stringify([status,bytes,item.message])
+    if (row.dataset.state === state || pending.has(kind)) return
+    row.dataset.state = state
+    row.dataset.status = status
+    const info = node('div')
+    info.append(node('strong',title))
+    if (description) info.append(node('small',description))
+    if (item.message) info.append(node('small',item.message))
+    if (status === 'ready') info.append(node('small',Number.isFinite(bytes)?'Ready · ' + size(bytes):'Ready','exportReady'))
+    row.replaceChildren(node('span',format,'exportFormat'),info)
+    const actions = node('div',null,'exportActions')
+    let action
+    if (status === 'ready') action = library.download(room,suffix + '/' + kind)
+    else if (status === 'available' || status === 'failed') {
+      const failed = status === 'failed'
+      if (failed && !item.message) info.append(node('small','Preparation failed.'))
+      action = button(failed?'Retry':'Prepare',failed?'refresh-cw':'arrow-right',()=>changeExport(kind))
+    }
+    if (action) {
+      action.setAttribute('aria-label',action.textContent + ' ' + title + ' ' + format + ' for take ' + number)
+      actions.append(action)
+      if (status === 'ready') {
+        const clear = button('Clear','trash-2',()=>changeExport(kind,true))
+        clear.classList.add('clearExport')
+        clear.setAttribute('aria-label','Clear ' + title + ' ' + format + ' export for take ' + number)
+        clear.title = 'Remove export'
+        actions.append(clear)
+      }
+      row.append(actions)
+    } else {
+      const progress = {waiting:'Waiting for uploads',queued:'Queued',processing:'Preparing…'}
+      row.append(node('span',progress[status] || 'Unavailable','exportState'))
+    }
+  }
+
+  async function refresh() {
+    clearTimeout(timer)
+    if (!active()) return
+    const check = ++revision
+    if (!list.childElementCount) notice.textContent = 'Checking formats…'
+    try {
+      const {items} = await library.api(endpoint,{token:room.hostToken})
+      if (check !== revision || !active()) return
+      const rows = new Map(items.map(item=>[item.kind,item]))
+      for (const row of [...list.children]) {
+        if (!rows.has(row.dataset.kind)) row.remove()
+      }
+      for (const kind of Object.keys(formats)) {
+        if (rows.has(kind)) render(rows.get(kind))
+      }
+      notice.textContent = list.childElementCount ? '' : 'No exports available for this take.'
+      const busy = items.some(item=>['queued','processing'].includes(item.status))
+      if (preparing && !busy) void project.refresh()
+      preparing = busy
+      if (busy) timer = setTimeout(refresh,2500)
+    } catch (error) {
+      if (check !== revision || !active()) return
+      notice.replaceChildren(node('span',error.message || 'Could not check the exports.'),
+        button('Check again','refresh-cw',refresh))
+    }
+  }
+  panel.ontoggle = () => {
+    if (panel.open) {
+      library.openExports.add(endpoint)
+      void refresh()
+    } else {
+      library.openExports.delete(endpoint)
+      clearTimeout(timer)
+      revision++
+    }
+  }
+  panel.open = library.openExports.has(endpoint)
+  return panel
+}
+
 export class Library {
-  constructor({vault, rows, api, context, resume}) {
-    Object.assign(this, {vault, rows, api, context, resume})
+  constructor({vault, rows, api, context, resume, deleteProject}) {
+    Object.assign(this, {vault, rows, api, context, resume, deleteProject})
     this.drawer = byId('drawer')
     this.rooms = new Map()
+    this.projects = new Map()
+    this.drawer.addEventListener('close',()=>{ if (!this.drawer.open) this.projects.clear() })
+    this.openExports = new Set()
     this.version = 0
     byId('dismiss').onclick = () => this.drawer.close()
     byId('serverTitle').classList.add('row')
@@ -61,6 +279,7 @@ export class Library {
     message()
     const {guest, room} = this.context()
     this.rooms.clear()
+    this.projects.clear()
     if (room) this.rooms.set(room.id, room)
     byId('sessions').replaceChildren()
     byId('serverFiles').hidden = guest
@@ -72,6 +291,7 @@ export class Library {
   update() {
     if (!this.drawer.open) return
     const {guest, room} = this.context()
+    if (!guest) for (const project of this.projects.values()) project.update()
     const guestRoom = guest && (room?.id || new URLSearchParams(location.hash.slice(1)).get('room'))
     const rows = [...this.rows.values()]
       .filter(row => !guest || (row.role === 'guest' && (!guestRoom || row.room === guestRoom)))
@@ -123,7 +343,7 @@ export class Library {
     byId('serverFiles').hidden = guest
     if (guest) return
     const container = byId('sessions')
-    const expanded = new Set([...container.querySelectorAll('details[open]')].map(el => el.dataset.session))
+    const expanded = new Set([...container.querySelectorAll('details[data-session][open]')].map(el => el.dataset.session))
     const initial = !container.querySelector('details')
     if (initial) container.replaceChildren(node('p','Loading sessions…'))
     let rooms, warning
@@ -136,6 +356,7 @@ export class Library {
     const current = rooms.find(r => r.id === room?.id)
     if (current) rooms = [current, ...rooms.filter(r => r !== current)]
     this.rooms = new Map(rooms.map(r => [r.id, r]))
+    this.projects.clear()
     this.update()
     container.replaceChildren()
     if (warning) container.append(node('p',warning))
@@ -167,6 +388,7 @@ export class Library {
       const {takes,tracks,wav} = await this.api(path(room) + '/tracks', {token: room.hostToken})
       if (!files.isConnected || this.context().guest) return
       files.replaceChildren()
+      const project = room.hostToken && projectActions(this,room)
       if (!takes.length) files.append(node('p','No takes yet.'))
       for (let i = takes.length - 1; i >= 0; i--) {
         const take = takes[i]
@@ -194,6 +416,12 @@ export class Library {
           files.append(line)
         }
         if (take.isolated && audio.length < 2) files.append(node('p','The separate microphone files are not both available yet.'))
+        if (project) files.append(takeExports(this,room,take,i + 1,project))
+      }
+      if (project) {
+        files.append(project.panel)
+        this.projects.set(room.id,project)
+        void project.refresh()
       }
     } catch (error) {
       files.replaceChildren(node('p', error.message), button('Retry','refresh-cw',() => this.load(room,files)))

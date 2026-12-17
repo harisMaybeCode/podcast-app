@@ -12,6 +12,7 @@ deploy/HOSTING.md
 *.pem
 *.env
 *.wav
+*.mp3
 *.webm
 *.mp4
 *.mov

@@ -36,7 +36,23 @@ Use the [self-hosted package](deploy/README.md) for a public HTTPS guest link. I
 1. In Chrome, choose **Are you the host? Sign in**. Enter your name and password. Inside the studio, choose **Remote** or **In person**. The session title is optional. You can also use **Edit session title** in the room.
 2. For a remote interview, give your guest the main studio address. They enter their name and click **Join as guest**. Choose **Let in** next to their name. You can also choose **Open room** and then **Copy guest link**. Anyone with that private invitation can join directly. End the session to revoke it. Pending transfers can still finish.
 3. Both people allow camera and microphone access. The call uses a reduced video stream. Each browser saves its own original. Confirm both recording indicators and clap once after the countdown as a sync reference. Only the host can start, pause, resume or finish the take. **Pause recording** keeps the live call connected. Wait for both indicators to show **Paused**. Guests can always use **Leave room** to switch off their camera and microphone. The hosted upload continues in the open tab.
-4. Click **Finish recording**, then keep both tabs open until the host sees **Both recordings verified**. The server checks the uploaded pieces and file sizes. If the guest left early, their video ends sooner. Check each video and audio track using **Recordings**. **Recordings** groups separate WebM files by take. Start offsets are estimates for editing. There is no automatic timeline assembly or drift correction.
+4. Click **Finish recording**, then keep both tabs open until the host sees **Both recordings verified**. The server checks the uploaded pieces and file sizes. If the guest left early, their video ends sooner. Check each video and audio track using **Recordings**, which groups the originals by take.
+
+Refreshing the same tab restores a pending guest request, a valid host sign-in or a seat in an open room. The studio checks the room before reconnecting. If devices were off or are unavailable, click **Enable camera & mic** when ready. Leaving, ending a session or signing out clears the corresponding rejoin state.
+
+**A page reload interrupts capture on that device.** Keep the tab open so any pieces saved to browser storage can upload. The last seconds may be missing. The host should finish the open take, check the interrupted file, then start a new take once both devices are ready. A guest refreshing cannot end the host's recording.
+
+## Export and manage a project
+
+As host, open **Recordings**, expand a project and choose **Audio & video exports** under a take. Click **Prepare** for the files you want, then **Download** when ready. The hosted container includes FFmpeg. For local exports install FFmpeg on the Mac.
+
+- **WAV** extracts 48 kHz audio from a camera file. For remote interviews, each person has their own file. For a shared camera, this is its soundtrack. The separate Vocaster recordings remain available when captured.
+- **MP3** mixes the voices into one 192 kbps file, about 43 MB for 30 minutes.
+- **MP4** combines the audio with side-by-side remote cameras, or a single in-person camera, on a 1080p or 4K canvas. A larger canvas cannot add missing camera detail. Check sync against the original clap. Start times are estimates and there is no drift correction.
+
+Preparing an export uses extra disk space once. Repeat downloads reuse the same file. **Clear** removes just that export. There is no timed cleanup of originals or finished exports. The setup screen and Recordings show free disk space and warn when the remaining capacity is low.
+
+**Delete project** requires confirmation. Leave or end the room and finish uploads and exports first. Review the project name, size and any incomplete uploads. Deleting permanently removes all takes, originals, separate microphone files and exports for that project from the studio, plus synced copies in this browser. Downloaded files, backups and copies on other devices are outside its scope.
 
 ### Phone guests and 4K
 
@@ -60,7 +76,7 @@ Each browser requests a durable write about once a second. A crash can lose the 
 
 **Best available** requests up to 3840 × 2160 at 30 fps. The preview shows the actual device setting. Hardware, light, browser and encoder performance affect delivered quality. Video targets vary with dimensions and frame rate. At 30 fps, budget about 20.2 GB per person per hour at 4K or 5.1 GB at 1080p. A 20 GB file takes roughly 2 hours 15 minutes on a 20 Mbps uplink, including any time spent uploading during the take. The browser retains its copy until removed or evicted. The two optional WAVs together add about 1 GB per hour.
 
-A fresh room allows 80 GiB of video by default, shared across participants and takes. That is about two hours of two-person 4K at the target rate. Increase storage and the configured limit before longer interviews. Check actual disk space before recording. The server retains files until you archive them. See the [backup and cleanup instructions](deploy/README.md).
+A fresh room allows 80 GiB of video by default, shared across participants and takes. That is about two hours of two-person 4K at the target rate. Increase storage and the configured limit before longer interviews. Check actual disk space before recording. See the [backup and cleanup instructions](deploy/README.md).
 
 In a hosted room, the host sees the server space remaining after its disk reserve and the smaller amount available to this room. The estimate assumes 4K at 30 fps. It refreshes every 20 seconds and after a completed upload. Unsent media still needs space. Allow a margin for the actual bitrate, other sessions and upload delays.
 
@@ -80,6 +96,8 @@ npm run test:mutes
 npm run test:4k
 npm run test:direct
 npm run test:welcome
+npm run test:reload
+npm run test:exports
 npm run e2e
 npm start
 ```

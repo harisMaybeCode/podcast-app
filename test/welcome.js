@@ -18,6 +18,48 @@ const port=randomInt(42000,51000)
 const errors=[]
 let proxy,proc,browser
 
+async function waitingAnimation(page,reduced) {
+  await page.waitForSelector('#waitingLine:visible')
+  const {color,underHeading,frames}=await page.evaluate(async reduced=>{
+    await document.fonts.ready
+    const text=document.querySelector('#waitingQuip')
+    const line=document.querySelector('#waitingLine')
+    const heading=document.querySelector('#waitPanel h1')
+    const cancel=document.querySelector('#cancelWait')
+    const frames=[]
+    const start=performance.now()
+    // Measure rendered text and layout in Chrome over a real animation cycle.
+    // A reduced-motion guest should see one full line even after the usual pause.
+    while(true) {
+      const elapsed=performance.now()-start
+      const value=text.textContent
+      if(value!==frames.at(-1)?.value) frames.push({
+        value,elapsed,height:line.getBoundingClientRect().height,
+        top:cancel.getBoundingClientRect().top,overflow:document.documentElement.scrollWidth>innerWidth
+      })
+      if(elapsed>(reduced?3200:12000) || value==='Maybe he’s still asleep…') break
+      await new Promise(resolve=>setTimeout(resolve,20))
+    }
+    return {frames,color:getComputedStyle(text).color,
+      underHeading:line.getBoundingClientRect().top>=heading.getBoundingClientRect().bottom}
+  },reduced)
+  assert(underHeading)
+  assert.equal(color,'rgb(255, 136, 88)')
+  assert(frames.every(f=>!f.overflow && Math.abs(f.top-frames[0].top)<1 && f.height===frames[0].height),
+    'Waiting text moved the controls or overflowed the phone screen')
+  const full='Maybe he’s running late…'
+  if(reduced) return assert.deepEqual(frames.map(f=>f.value),[full])
+  const pause=frames.findIndex(f=>f.value===full)
+  const erased=frames.findIndex((f,i)=>i>pause && !f.value)
+  assert(pause>=3 && erased>pause+3,'Missing typing or erasing steps')
+  assert(frames[pause+1].elapsed-frames[pause].elapsed>=2000,'The guest could not read the full line')
+  for(let i=1;i<=erased;i++) {
+    const a=frames[i-1].value,b=frames[i].value
+    assert(i<=pause?b.startsWith(a):a.startsWith(b),'Characters did not type or erase in order')
+  }
+  assert.equal(frames.at(-1).value,'Maybe he’s still asleep…')
+}
+
 try {
   // Terminate TLS without rewriting Host, Origin or the WebSocket handshake.
   const keyFile=join(dir,'key.pem')
@@ -52,16 +94,64 @@ try {
   const host=await browser.newPage()
   const guest=await browser.newPage({...devices['Pixel 7'],viewport:{width:390,height:844}})
   const pages=[host,guest]
+  const joins=new Map(pages.map(page=>[page,[]]))
+  const polls=[]
+  let logins=0,requests=0,creations=0,guestStorage=0
   async function checkWelcome(page) {
     await page.waitForSelector('#joinGuest:enabled')
     assert(await page.isVisible('#guestName')&&await page.isVisible('#guestConsent'))
-    for(const id of ['studio','setup','mode','title','hostName','password','preview','library']) {
+    for(const id of ['studio','setup','mode','title','hostName','password','preview','library','hostStorage','room','waitPanel']) {
       assert(await page.isHidden('#'+id),'Unexpected initial control: '+id)
+    }
+  }
+  async function checkSetup() {
+    await host.waitForSelector('#setup:visible')
+    await host.waitForSelector('#hostStorage:visible')
+    assert.match(await host.innerText('#hostStorage'),/\d+(?:\.\d+)? (?:MB|GB) free of .* on the server\./)
+    assert(await host.isHidden('#welcome')&&await host.isHidden('#room')&&await host.isHidden('#name'))
+    assert.equal(await host.inputValue('#password'),'')
+  }
+  async function liveRoom(title) {
+    await host.waitForSelector('#record:enabled')
+    for(const page of pages) {
+      await page.waitForSelector('#room:visible')
+      await page.waitForFunction(()=>['preview','remote'].every(id=>{
+        const video=document.getElementById(id)
+        return video.videoWidth>0 && video.currentTime>0 && !video.paused &&
+          ['audio','video'].every(kind=>video.srcObject?.getTracks().some(track=>
+            track.kind===kind && track.readyState==='live' && track.enabled && !track.muted))
+      }))
+      assert.equal(await page.innerText('#them'),page===host?'Test guest':'Test host')
+      assert.equal(await page.innerText('#me'),(page===host?'Test host':'Test guest')+' (you)')
+      if(title) assert.equal(await page.innerText('#heading'),title)
+    }
+    for(const id of ['editTitle','record','invite','closeRoom','signOut','setup','hostStorage','capacity']) {
+      assert(await guest.isHidden('#'+id),'Unexpected guest control: '+id)
     }
   }
   for(const page of pages) {
     page.setDefaultTimeout(15000)
     page.on('pageerror',error=>errors.push(error.message))
+    page.on('request',req=>{
+      const path=new URL(req.url()).pathname
+      if(page===guest && path==='/api/storage') guestStorage++
+      if(req.method()!=='POST') return
+      if(path==='/api/login') logins++
+      if(path==='/api/lobby/request') requests++
+      if(path==='/api/rooms') creations++
+      if(path==='/api/lobby/poll') polls.push(createHash('sha256').update(req.postDataJSON().ticket).digest('hex'))
+    })
+    page.on('websocket',socket=>socket.on('framesent',({payload})=>{
+      if(typeof payload!=='string') return
+      const frame=JSON.parse(payload)
+      if(frame.type==='join') joins.get(page).push(frame.room)
+    }))
+    await page.addInitScript(()=>{
+      window.mediaRequests=0
+      const media=navigator.mediaDevices
+      const open=media.getUserMedia.bind(media)
+      media.getUserMedia=(...args)=>{window.mediaRequests++;return open(...args)}
+    })
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin
       ?route.continue():route.abort())
     await page.goto(origin)
@@ -77,57 +167,100 @@ try {
   assert(await host.isHidden('#studio'))
   await host.fill('#password',password)
   await host.click('#signIn')
-  await host.waitForSelector('#setup:visible')
-  assert(await host.isHidden('#welcome')&&await host.isHidden('#name'))
-  assert.equal(await host.inputValue('#password'),'')
+  await checkSetup()
+  await host.reload()
+  await checkSetup()
+  assert.equal(logins,2,'Restoring a signed-in tab should not resubmit a password')
+  assert.equal(await host.evaluate(()=>window.mediaRequests),0)
   await host.selectOption('#quality','720')
-  console.log('The guest welcome hid host controls. Only the correct password opened setup.')
+  console.log('Host sign-in and the storage readout survived refresh without another login.')
 
   async function request(name) {
     await guest.fill('#guestName',name)
     await guest.tap('#joinGuest')
     await guest.waitForSelector('#waitPanel:visible')
-    assert(await guest.isHidden('#studio'))
+    assert(await guest.isHidden('#studio')&&await guest.isHidden('#hostStorage'))
     assert(await guest.locator('#preview').evaluate(video=>!video.srcObject))
     await host.locator('#requests').getByText(name,{exact:true}).waitFor()
     assert(await host.isVisible('#setup')&&await host.isHidden('#room'))
   }
-  await request('Cancelled guest')
+  await Promise.all([request('Cancelled guest'),waitingAnimation(guest,false)])
   await guest.tap('#cancelWait')
   await checkWelcome(guest)
   await host.waitForSelector('#waitingGuests',{state:'hidden'})
-  await request('Declined guest')
+  await guest.emulateMedia({reducedMotion:'reduce'})
+  await Promise.all([request('Declined guest'),waitingAnimation(guest,true)])
   await host.getByRole('button',{name:'Decline',exact:true}).click()
   await guest.waitForSelector('#entryError:visible')
   assert.match(await guest.innerText('#entryError'),/declined/i)
-  console.log('Cancellation and decline both returned the guest to the welcome screen.')
+  await guest.emulateMedia({reducedMotion:'no-preference'})
+  console.log('The orange line typed, paused and erased without shifting the layout. Reduced motion stayed static.')
 
   await request('Test guest')
+  const polling=polls.length
+  await Promise.all([guest.waitForResponse(r=>r.url()===origin+'/api/lobby/poll' && r.ok()),guest.reload()])
+  await guest.waitForSelector('#waitPanel:visible')
+  assert.equal(await guest.inputValue('#guestName'),'Test guest')
+  assert.equal(await guest.evaluate(()=>window.mediaRequests),0)
+  assert(polling>0 && polls.length>polling && polls.at(-1)===polls[polling-1])
+  assert.equal(requests,3)
+  assert.equal(await host.locator('#requests strong').count(),1)
   await host.getByRole('button',{name:'Let in',exact:true}).click()
-  await host.waitForSelector('#record:enabled')
-  for(const page of pages) {
-    await page.waitForSelector('#room:visible')
-    await page.waitForFunction(()=>document.querySelector('#remote').videoWidth>0)
-    assert.equal(await page.innerText('#them'),page===host?'Test guest':'Test host')
-    assert.equal(await page.innerText('#me'),(page===host?'Test host':'Test guest')+' (you)')
-  }
-  for(const id of ['editTitle','record','invite','closeRoom','signOut','setup']) assert(await guest.isHidden('#'+id))
+  await liveRoom()
+  const [room]=joins.get(host)
+  assert(room)
   await host.click('#editTitle')
   const title='Renamed test session'
   await host.fill('#roomName',title)
   await host.getByRole('button',{name:'Save title'}).click()
   for(const page of pages) await page.waitForFunction(value=>document.querySelector('#heading').textContent===value,title)
-  console.log('Let in created the room from setup. Both seats saw live video and the renamed title.')
+  for(const page of [guest,host]) {
+    await page.reload()
+    await liveRoom(title)
+  }
+  for(const page of pages) assert.deepEqual(joins.get(page),[room,room])
+  assert.deepEqual([requests,creations,logins],[3,1,2])
+  console.log('One waiting ticket and one live room survived reloads, with both names, streams and the renamed title.')
 
+  await guest.tap('#leave')
+  await checkWelcome(guest)
+  await host.click('#leave')
+  await checkSetup()
+  await Promise.all(pages.map(page=>page.reload()))
+  await checkWelcome(guest)
+  await checkSetup()
+  for(const page of pages) {
+    assert.equal(await page.evaluate(()=>window.mediaRequests),0)
+    assert.deepEqual(joins.get(page),[room,room])
+  }
+  // Start another room intentionally so that End is exercised with both
+  // participants present, independently of leaving the first room.
+  await guest.goto(origin)
+  await checkWelcome(guest)
+  await request('Test guest')
+  await host.getByRole('button',{name:'Let in',exact:true}).click()
+  await liveRoom()
+  const next=joins.get(host).at(-1)
+  assert.notEqual(next,room)
   host.once('dialog',dialog=>dialog.accept())
   await host.click('#closeRoom')
-  await host.waitForSelector('#setup:visible')
-  await guest.waitForSelector('#welcome:visible')
+  await checkSetup()
+  await checkWelcome(guest)
+  await Promise.all(pages.map(page=>page.reload()))
+  await checkSetup()
+  await checkWelcome(guest)
   await host.click('#signOut')
   await checkWelcome(host)
   assert.equal(await host.inputValue('#title'),'')
+  await host.reload()
+  await checkWelcome(host)
+  for(const page of pages) {
+    assert.equal(await page.evaluate(()=>window.mediaRequests),0)
+    assert.deepEqual(joins.get(page),[room,room,next])
+  }
+  assert.deepEqual([requests,creations,logins,guestStorage],[4,2,2,0])
   assert.deepEqual(errors,[])
-  console.log('Closing the room returned the guest to the welcome screen. The host signed out.')
+  console.log('Leave, end and sign-out survived refresh. No duplicate room or guest storage request.')
 } finally {
   await browser?.close()
   proxy?.close()

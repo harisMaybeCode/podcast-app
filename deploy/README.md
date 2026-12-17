@@ -22,7 +22,9 @@ docker compose logs --tail=40 caddy turn app
 
 Keep `private/` at mode 0700. The password generator saves three random words and two digits in `private/host-password.txt` and adds a salted hash to the server environment. Store the password privately on the host’s Mac. The plaintext file is unnecessary on the server once the host has saved it. For an existing installation, run the password generator once and recreate the app container between interviews. It refuses to overwrite a password. There is no public reset form.
 
-The host signs in using the password. The browser keeps a temporary credential in memory until the tab reloads, the host signs out or the credential expires after 12 hours. The long `STUDIO_KEY` remains private for the download tool. Guests need only their name. The main address uses host approval. A room-specific link admits the guest directly.
+The host signs in using the password. The browser keeps a signed credential in tab-scoped session storage so a reload can restore access. The server validates it on reload and rejects it after 12 hours. Sign out to clear it on a shared device. The long `STUDIO_KEY` remains private for the download tool. Guests need only their name. The main address uses host approval. A room-specific link admits the guest directly.
+
+FFmpeg is included in the Docker image. Requested exports run one at a time and use disk space under `/srv/gah-studio/exports`. Leave headroom for incoming recordings and large MP4 exports. Originals and completed exports have no automatic expiry. The host can clear an individual export or confirm deletion of an entire project under **Recordings**. Keep independent backups.
 
 ## Check the recording path
 

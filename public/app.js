@@ -14,6 +14,8 @@ const recoveryPage=location.pathname==='/recover'
 let guest=recoveryPage||link.has('guest'),hostSession
 const phone=matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>1
 let instance,temporaryGuest=false
+const tabKey='gah-studio-tab'
+let seatInvalid=false
 let role=guest?'guest':'host'
 let peer=guest?'host':'guest'
 let local=true,relay=false,mode='remote',room,token,stream,call,socket,connected=false,peers={},skew=0
@@ -38,7 +40,7 @@ function directReady() {
   }
   status()
 }
-const library=new Library({vault,rows,api,context:()=>({guest,room,local}),resume})
+const library=new Library({vault,rows,api,context:()=>({guest,room,local}),resume,deleteProject})
 const entrance=welcome({
   api,onHost:hostLogin,onGuest:guestLogin,report:note,
   available:()=>!!hostSession&&!guest&&mode==='remote'&&!peers.guest&&!active&&!serverTake&&!joining,
@@ -65,11 +67,24 @@ async function api(path,{token:auth,method='GET',body}={}) {
   const headers={'X-Studio':'1'}
   if(credential) headers.Authorization='Bearer '+credential
   if(body) headers['Content-Type']='application/json'
-  const response=await fetch(path,{method,headers,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(path.endsWith('/phone')?60000:15000)})
+  const response=await fetch(path,{method,headers,body:body?JSON.stringify(body):undefined,
+    signal:AbortSignal.timeout(path.endsWith('/project/delete')?180000:path.endsWith('/phone')?60000:15000)})
   const result=await response.json().catch(()=>null)
   if(!result) throw Error('The studio could not connect. Check the link and try again.')
   if(!response.ok) throw Object.assign(Error(result.error||'Server unavailable.'),{status:response.status})
+  if(path.endsWith('/project')||path==='/api/rooms'&&method==='GET') void refreshSpace()
   return result
+}
+async function deleteProject(project,revision) {
+  if(guest||!project.hostToken||!revision) throw Error('Open the studio as host first.')
+  await vault.canRemoveProject(project.id)
+  await api('/api/rooms/'+project.id+'/project/delete',{token:project.hostToken,method:'POST',body:{revision}})
+  try { await vault.removeProject(project.id) }
+  catch { note('Project deleted from the studio. Check On this device for any remaining browser copies.') }
+  try { localStorage.removeItem('gah-stop-'+project.id) } catch {}
+  library.rooms.delete(project.id)
+  void refreshSpace()
+  void checkCapacity()
 }
 async function initialRequest(path,options) {
   for(let n=0;;n++) {
@@ -211,6 +226,28 @@ function backups() {
   write('backupHelp',current.error || (done?'The host has a copy. Your local file stays here until you remove it.':
     'Keep this tab visible and your screen unlocked. Uploads resume in this browser.'))
 }
+let updatingSpace=false
+async function refreshSpace() {
+  if(guest||!vaultReady||!local&&!hostSession||updatingSpace) return
+  updatingSpace=true
+  let low=true, text='Storage information unavailable. Check your connection.'
+  const session=hostSession
+  try {
+    const {freeBytes,totalBytes,serverBytes}=await api('/api/storage')
+    const rates=encodingRates({width:3840,height:2160,frameRate:30})
+    const minutes=Math.floor(serverBytes*8/((rates.videoBitsPerSecond+rates.audioBitsPerSecond)*60*2))
+    low=minutes<30
+    text=(low?'Low storage. ':'')+asSize(freeBytes)+' free of '+asSize(totalBytes)+
+      (local?' on this Mac.':' on the server.')+' '+asSize(serverBytes)+' available after the reserve.'+
+      (low?' Less than 30 minutes for two 4K cameras.':'')
+  } catch {} finally { updatingSpace=false }
+  if(guest||hostSession!==session) return
+  for(const id of ['hostStorage','libraryCapacity']) {
+    write(id,text)
+    $(id).classList.toggle('low',low)
+    show(id)
+  }
+}
 async function checkCapacity() {
   if(guest||local||!joined||!room?.hostToken) return
   const source=room
@@ -247,6 +284,7 @@ async function storageInfo() {
 }
 function setMode(m) {
   mode=m
+  void refreshSpace()
   if(hostSession)void entrance.refresh()
   backups()
   $('remoteMode').setAttribute('aria-pressed',mode==='remote')
@@ -336,7 +374,7 @@ function render() {
   for(const id of ['remoteMode','inpersonMode']) $(id).disabled=joining
   $('closeRoom').disabled=busy
   $('leave').disabled=guest?!!(stopping||deviceBusy):busy
-  show('enable',!hostOnly)
+  show('enable',!serverTake||!!active)
   show('preview',hasStream)
   show('slate',!hasStream)
   show('format',hasStream)
@@ -383,7 +421,7 @@ function render() {
   else if(active) instruction=started?(phone?'Recording on this phone. Stay on this screen.':'Recording to this computer. Keep this tab open.'):active.isolated?'Vocaster is recording. Video starts after the countdown.':'Recording starts after the countdown.'
   else if(pendingDirect()) instruction='Stay in the room until your transfer finishes. Keep this screen unlocked.'
   else if(hostOnly) instruction='Your camera and microphone are off. The host can keep recording. You can leave the room.'
-  else if(serverTake) instruction='An earlier take is still active. Stop it before starting a new one.'
+  else if(serverTake) instruction='Choose Finish recording to end the interrupted take before starting a new one.'
   else if(!ready) instruction='Enable your camera and microphone to record.'
   else if(temporaryGuest&&!call?.direct?.ready) instruction='Connecting to the host for direct transfer…'
   else if(guest) instruction='The host controls recording. Leave room turns off your camera and microphone.'
@@ -549,6 +587,8 @@ function openSocket() {
     clearInterval(networkTimer)
     render()
     if([4001,4003,4009].includes(code)) {
+      seatInvalid=true
+      rememberTab()
       note(code===4009?'Your seat is open in another tab. Close that tab before rejoining.':'This room is closed or the link has expired.')
       if (active) void stopTake(false)
       return
@@ -652,7 +692,10 @@ function handle(msg) {
     case 'nativeError':
       if(active?.id===msg.take||requesting) note('Vocaster stopped. '+msg.message+' Check the saved files.')
       break
-    case 'warning':note(msg.message);break
+    case 'warning':
+      // Keep the specific reload instructions on the interrupted device.
+      if(msg.code!=='missingRecording'||active) note(msg.message)
+      break
     case 'error':if(!active)mics.close();requesting=pausePending=false;note(msg.message);render();break
   }
 }
@@ -715,6 +758,7 @@ async function begin(take) {
   clearTimeout(receiptTimer)
   show('finish',false)
   active=serverTake=take
+  rememberTab()
   if(phoneTest.link) phoneTest.started(take.id)
   if(take.isolated) mics.start(take.id)
   recordedId=null
@@ -766,6 +810,7 @@ async function stopTake(tell) {
   } finally {
     mics.close()
     active=null
+    rememberTab()
     started=stopping=false
     void syncScreen()
     status()
@@ -802,7 +847,7 @@ async function invite() {
     setTimeout(()=>write('inviteText',local?'Copy Mac-only test link':'Copy guest link'),2200)
   } catch {prompt('Copy this private guest link',inviteURL())}
 }
-async function enter(r) {
+async function enter(r,vocaster) {
   room=r
   mode=r.mode
   recordedId=null
@@ -815,12 +860,15 @@ async function enter(r) {
   }
   token=guest?link.get('guest'):room.hostToken
   mics.reset()
+  if(vocaster?.enabled) mics.muted={host:!!vocaster.host,guest:!!vocaster.guest}
   $('isolated').checked=false
   $('isolated').dataset.detected='no'
   joined=true
+  seatInvalid=false
   guestLeft=false
   peers={}
   ownName=$('name').value.trim().slice(0,48)||(guest?'Guest':'Host')
+  rememberTab()
   write('selfName',ownName+' · You')
   write('me',ownName+' (you)')
   write('heading',room.title)
@@ -842,7 +890,13 @@ async function enter(r) {
   backups()
   render()
   openSocket()
-  if(mode==='inperson'&&local) await nativeInfo()
+  if(mode==='inperson'&&local) {
+    await nativeInfo()
+    if(vocaster?.enabled===false&&room===r&&$('isolated').checked) {
+      $('isolated').checked=false
+      inputMode()
+    }
+  }
 }
 async function resume(session) {
   if(active||serverTake||stopQueued||requesting||guest||session.closed) return
@@ -894,6 +948,7 @@ function leave(reset=true) {
   write('elapsed','00:00:00')
   write('phase','Standby')
   if(reset) note()
+  rememberTab()
   setMode(mode)
   render()
 }
@@ -914,6 +969,7 @@ function studioView(inside) {
 function hostLogin(name,session) {
   hostSession=session
   $('name').value=name
+  rememberTab()
   write('heading','Your studio')
   write('setupTitle','Session settings')
   show('nameField',false)
@@ -943,16 +999,86 @@ async function guestLogin(name,invitation) {
 function signOut() {
   if(joined||joining)return
   hostSession=null
+  rememberTab()
   room=token=receipts=null
   entrance.host(false)
   $('title').value=$('hostName').value=$('name').value=''
   $('drawer').close()
   $('sessions').replaceChildren()
   library.rooms.clear()
+  for(const id of ['hostStorage','libraryCapacity']) {show(id,false);write(id,'')}
   release()
   note()
   studioView(false)
   entrance.open(false)
+}
+
+// Keep only this tab's short-lived sign-in and seat. A fresh visit, a copied
+// invitation or browser history traversal must never turn on the camera.
+function rememberTab() {
+  const seated=joined&&!seatInvalid
+  try {
+    if(!seated&&!hostSession) return sessionStorage.removeItem(tabKey)
+    if(history.state?.studioTab!==instance) history.replaceState({studioTab:instance},'')
+    sessionStorage.setItem(tabKey,JSON.stringify({
+      instance,role,session:hostSession,name:seated?ownName:$('name').value,
+      room:seated?room.id:undefined,mode,title:seated?'':$('title').value,
+      capture:seated&&!!stream&&stream.getTracks().every(t=>t.enabled&&t.readyState==='live'),
+      vocaster:seated&&$('isolated').dataset.detected==='yes'?{enabled:isolated(),...mics.muted}:undefined,
+      interrupted:seated&&!!active,quality:$('quality').value,
+      mic:$('mic').value,camera:$('camera').value
+    }))
+  } catch {} // Private browsers may disable tab storage.
+}
+async function restoreTab() {
+  let saved
+  try {saved=JSON.parse(sessionStorage.getItem(tabKey))} catch {}
+  if(!saved||saved.role!==role||!saved.instance||saved.instance!==history.state?.studioTab||
+     performance.getEntriesByType('navigation')[0]?.type!=='reload') return false
+  if(guest&&(!saved.room||saved.room!==link.get('room'))) return false
+  if(!guest&&!local&&!saved.session) return false
+  let previous
+  joining=true
+  try {
+    if(guest) {
+      previous=await initialRequest('/api/rooms/'+encodeURIComponent(saved.room),{token:link.get('guest')})
+    } else {
+      const rooms=await api('/api/rooms',{token:saved.session})
+      previous=rooms.find(r=>r.id===saved.room&&!r.closed)
+    }
+    instance=saved.instance
+    $('name').value=saved.name
+    if(!guest) {
+      if(local) studioView(true)
+      else hostLogin(saved.name,saved.session)
+      $('title').value=saved.title
+      setMode(saved.mode)
+    }
+    if([...$('quality').options].some(o=>o.value===saved.quality)) $('quality').value=saved.quality
+    if(!previous) {
+      rememberTab()
+      if(saved.room) note('That session has ended. Your saved recordings are still in Recordings.')
+      return true
+    }
+    const interrupted=saved.interrupted||!!previous.activeTake
+    if(saved.capture&&!interrupted) {
+      for(const id of ['mic','camera']) {
+        if(saved[id]) $(id).replaceChildren(new Option(id,saved[id],true,true))
+      }
+      await enable()
+    }
+    await enter(previous,saved.vocaster)
+    if(interrupted) note('Refresh interrupted recording on this device. Check saved parts in Recordings. '+
+      (guest?'Wait for the host to finish, then enable your camera and mic.':
+        'Finish any active take, then enable your camera and mic and start a new take.'))
+    else if(!stream) note('You’re back in the room. Enable your camera and mic when you’re ready.')
+    return true
+  } catch(error) {
+    if(joined) {warn(error);return true}
+    if([401,403,404,410].includes(error.status)) rememberTab()
+    note(error.status===401?'Your host session expired. Sign in again.':error.message)
+    return false
+  } finally {joining=false}
 }
 async function init() {
   $('signOut').onclick=signOut
@@ -1034,6 +1160,10 @@ async function init() {
   write('location',local?'On this Mac':temporaryGuest?'Phone test':'Online studio')
   setMode(local&&!guest?'inperson':'remote')
   vaultReady=true
+  void refreshSpace()
+  setInterval(()=>{if(!document.hidden)void refreshSpace()},30000)
+  window.addEventListener('pagehide',rememberTab)
+  if(await restoreTab()) return render()
   if(local&&!guest) {
     $('name').value='Haris'
     studioView(true)

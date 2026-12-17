@@ -104,7 +104,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 let host,guest
 try {
   // Run a disposable copy with its own data root and no native device executable.
-  for(const name of ['server.js','host-auth.js','lobby.js','native.js','storage.js','package.json','public','node_modules/ws']) {
+  for(const name of ['server.js','host-auth.js','lobby.js','native.js','storage.js','exports.js','render.js','package.json','public','node_modules/ws']) {
     await cp(join(source,name),join(studio,name),{recursive:true})
   }
   const data=join(dir,'data')
@@ -372,6 +372,34 @@ try {
   await host.click('#closeRoom')
   await host.waitForSelector('#setup:visible')
   assert.equal((await get(created.guestToken,'')).status,410)
+  await host.waitForSelector('#hostStorage:visible')
+  assert.match(await host.innerText('#hostStorage'),/free of/)
+  await host.click('#library')
+  await host.waitForSelector('#libraryCapacity:visible')
+  const project=host.locator('#sessions details[data-session="'+created.id+'"]')
+  if(!await project.evaluate(el=>el.open)) await project.locator(':scope > summary').click()
+  const panel=project.locator('.takeExports[data-take="'+take+'"]')
+  await panel.locator('summary').click()
+  await panel.locator('[data-kind="mix"][data-status="available"] button').click()
+  const mp3=panel.locator('[data-kind="mix"][data-status="ready"]')
+  const [mix]=await Promise.all([host.waitForEvent('download'),mp3.getByRole('button',{name:/Download/}).click()])
+  assert.match(mix.suggestedFilename(),/\.mp3$/)
+  assert.equal(await mix.failure(),null)
+  host.once('dialog',d=>d.accept())
+  await mp3.locator('.clearExport').click()
+  await panel.locator('[data-kind="mix"][data-status="available"]').waitFor()
+  const remove=project.locator('.deleteProject')
+  host.once('dialog',d=>d.dismiss())
+  await Promise.all([host.waitForEvent('dialog'),remove.click()])
+  assert.equal((await get(created.hostToken,'')).status,200)
+  host.once('dialog',d=>d.accept())
+  await remove.click()
+  await project.waitFor({state:'detached'})
+  assert.equal((await get(created.hostToken,'')).status,404)
+  await host.waitForFunction(()=>document.querySelectorAll('#sessions [data-session]').length===1)
+  assert.equal(await host.locator('#localFiles .file').count(),1)
+  assert.equal(await guest.locator('#recover').isVisible(),true)
+  console.log('Host saw storage, downloaded a mixed MP3, cleared it and explicitly removed just the test project.')
   assert.deepEqual(errors,[])
   console.log('Room closed and guest link revoked.')
 } catch(e) {

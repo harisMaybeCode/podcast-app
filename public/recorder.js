@@ -5,6 +5,7 @@ const PART_SIZE = 4 * 1024 * 1024
 const browserHint = 'Open the link in Safari 18.4 or newer on iPhone, Chrome on Android, or Chrome or Edge on a computer.'
 const recordingLock = id => 'gah-record:' + id
 const uploadLock = id => 'gah-upload:' + id
+const unsavedLock = room => 'gah-unsaved:' + room
 const partRange = id => IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])
 
 function openDatabase() {
@@ -252,8 +253,17 @@ export class Vault {
   async refresh(id) {
     const row = await read(await this.database(), 'tracks', id)
     if (row) return this.publish(row)
+    this.forget(id)
+  }
+
+  forget(id) {
+    clearTimeout(this.delays.get(id)?.timer)
+    this.delays.delete(id)
+    this.repairs.delete(id)
     const old = this.rows.get(id)
-    if (this.rows.delete(id)) this.onChange({...old, deleted: true})
+    if (this.rows.delete(id)) {
+      try { this.onChange({...old, deleted: true}) } catch (error) { console.error(error) }
+    }
   }
 
   async change(id, update) {
@@ -292,7 +302,7 @@ export class Vault {
     if (this.session) throw new Error('A recording is already in progress.')
     const {recorder, mime} = createRecorder(stream)
     const id = crypto.randomUUID()
-    const session = {id, recorder, writes: Promise.resolve()}
+    const session = {id, room, recorder, writes: Promise.resolve()}
     this.session = session
     session.done = new Promise(resolve => { session.resolve = resolve })
     // Keep ownership through the final dataavailable event and its database commit.
@@ -337,7 +347,7 @@ export class Vault {
 
   async save(session, data) {
     const {id} = session
-    if (this.tails.has(id)) return this.tails.get(id).push(data)
+    if (this.tails.has(id)) return this.tails.get(id).blobs.push(data)
     let offset = 0
     try {
       // An event after backgrounding can be much larger than one part.
@@ -357,7 +367,12 @@ export class Vault {
     } catch {
       // Do not continue indefinitely in RAM when disk fills up. Keep just the
       // unwritten suffix for an immediate emergency export from this tab.
-      this.tails.set(id, [offset ? data.slice(offset) : data])
+      // Another tab can see the synced prefix in IndexedDB but cannot see
+      // this in-memory suffix. Protect the project until export or tab close.
+      const tail = {room: session.room, blobs: [offset ? data.slice(offset) : data]}
+      const saved = new Promise(resolve => { tail.release = resolve })
+      this.tails.set(id, tail)
+      tail.lock = navigator.locks.request(unsavedLock(session.room), {mode:'shared'}, () => saved).catch(console.error)
       session.reason = 'Local storage failed. Only the saved prefix can be uploaded.'
       this.end(session, session.reason)
     }
@@ -564,7 +579,8 @@ export class Vault {
 
   async download(id) {
     const row = this.rows.get(id)
-    const tail = this.tails.get(id) || []
+    const emergency = this.tails.get(id)
+    const tail = emergency?.blobs || []
     if (!row || row.status === 'recording' || (!row.parts && !tail.length)) throw new Error('No finished local recording to save.')
     const filename = (row.name || row.role).replace(/[^\p{L}\p{N} _-]/gu, '_').slice(0, 60) + '-' + id.slice(0, 8) + '.webm'
     // Stream from disk to disk instead of materializing a multi-hour recording in RAM.
@@ -611,7 +627,11 @@ export class Vault {
       if (total !== expected) throw new Error('The saved size is incomplete. Keep the recording and retry the upload.')
       if (output) {
         await output.close()
-        this.tails.delete(id)
+        if (emergency) {
+          emergency.release()
+          await emergency.lock
+          this.tails.delete(id)
+        }
         await this.refresh(id)
       } else {
         const file = new Blob([...blocks, ...batch], {type: row.mime.split(';')[0]})
@@ -645,5 +665,64 @@ export class Vault {
       return null
     })
     return true
+  }
+
+  canRemoveProject(roomId) {
+    return this.projectTransaction(roomId, false)
+  }
+
+  // Called only after host confirmation and successful server deletion.
+  removeProject(roomId) {
+    return this.projectTransaction(roomId, true)
+  }
+
+  async projectTransaction(roomId, remove) {
+    if (typeof roomId !== 'string' || !roomId.trim()) throw new Error('Choose a project to delete.')
+    const db = await this.database()
+    return navigator.locks.request(unsavedLock(roomId), {ifAvailable:true}, async lock => {
+      if (!lock || [...this.tails.values()].some(tail => tail.room === roomId)) {
+        throw new Error('Save the unsaved audio and video in the recording tab before deleting this project.')
+      }
+      // Never trust the UI snapshot, even after a successful preflight. A
+      // recording may have started while waiting for the server response.
+      const ids = await new Promise((resolve, reject) => {
+        const tx = remove ? db.transaction(['tracks','parts'], 'readwrite', {durability:'strict'}) : db.transaction('tracks')
+        const tracks = tx.objectStore('tracks')
+        const req = tracks.getAll()
+        let selected
+        tx.oncomplete = () => resolve(selected)
+        tx.onabort = () => reject(new Error('Could not access local project files. Check browser storage and retry.'))
+        req.onsuccess = () => {
+          try {
+            const rows = req.result.filter(row => row.room === roomId)
+            if (this.session?.room === roomId || rows.some(row => row.status === 'recording')) {
+              throw new Error('Finish recording before deleting this project.')
+            }
+            if (rows.some(row => this.tails.has(row.id) || row.unsaved ||
+                (row.status !== 'synced' && !(row.status === 'error' && !row.parts && !row.bytes)))) {
+              throw new Error('Wait for all recordings to finish uploading before deleting this project.')
+            }
+            selected = rows.map(row => row.id)
+            if (remove) {
+              const parts = tx.objectStore('parts')
+              for (const id of selected) {
+                parts.delete(partRange(id))
+                tracks.delete(id)
+              }
+            }
+          } catch (error) {
+            tx.abort()
+            reject(error)
+          }
+        }
+      })
+      if (remove) {
+        for (const id of ids) {
+          this.forget(id)
+          try { this.channel.postMessage(id) } catch {}
+        }
+      }
+      return true
+    })
   }
 }
