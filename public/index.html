@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0b0c">
+  <title>Recording studio · Growth After Headcount</title>
+  <link rel="icon" href="/terminal.svg">
+  <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/phone.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <button class="brand" id="coverButton" aria-label="View the Growth After Headcount cover"><img src="/terminal.svg" width="42" height="42" alt=""><span>Growth After<br><b>Headcount</b></span></button>
+  <nav aria-label="Studio"><button id="home" class="selected"><i class="audio-lines"></i>Studio</button><button id="library"><i class="folder-open"></i>Recordings<span id="count" hidden></span></button></nav>
+  <span id="deployment" class="connection"><i class="monitor"></i><span id="location">Checking studio</span></span>
+</div></header>
+<main class="wrap">
+  <div class="heading"><h1 id="heading">Recording studio</h1>
+    <div id="clock"><span id="phase">Standby</span><time id="elapsed">00:00:00</time></div>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <div class="grid">
+    <section class="view" aria-label="Camera and microphone">
+      <div id="stage">
+        <div class="frame" id="self">
+          <div class="slate" id="slate">
+            <div class="windowBar" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="slateCopy">
+            <h2 class="coverType" aria-label="Growth After Headcount"></h2>
+            <p><span>&gt;</span> Camera is off<span class="cursor" aria-hidden="true"></span></p>
+            <button id="enable"><i class="video"></i>Enable camera &amp; mic</button></div>
+          </div>
+          <video id="preview" muted playsinline autoplay hidden></video>
+          <div class="frameTop" id="frameTop" hidden><span id="source"><span class="dot"></span>Preview</span><span id="format" hidden></span></div>
+          <div class="lower" id="lower" hidden><span id="selfName">You</span><span id="localRec" hidden>REC</span></div>
+        </div>
+        <div class="frame" id="other" hidden>
+          <video id="remote" playsinline autoplay></video>
+          <button id="unmute" hidden><i class="volume-2"></i>Play guest audio</button>
+          <div class="lower"><span id="otherName">Guest</span><span id="otherRec" hidden>REC</span></div>
+        </div>
+        <div id="countdown" hidden></div>
+      </div>
+      <div class="devices">
+        <div class="device">
+          <button class="toggle" id="camToggle" aria-label="Toggle camera" disabled><i class="video"></i></button>
+          <label><span>Camera</span><select id="camera" disabled><option>Default camera</option></select></label>
+        </div>
+        <div class="device" id="nativeDevice" hidden>
+          <i class="audio-lines"></i><div><span>Recording input</span><strong>Vocaster Two · 5 + 6</strong></div>
+        </div>
+        <div class="device" id="browserMic">
+          <button class="toggle" id="micToggle" aria-label="Toggle microphone" disabled><i class="mic"></i></button>
+          <label><span>Microphone <canvas width="90" height="12" id="meter" aria-label="Input level"></canvas></span><select id="mic" disabled><option>Default microphone</option></select></label>
+        </div>
+        <div class="device quality">
+          <i class="settings-2"></i><label><span>Resolution</span><select id="quality">
+            <option value="max">Best available</option><option value="2160">4K · 2160p</option><option value="1080">1080p</option><option value="720">720p</option></select></label>
+        </div>
+      </div>
+      <div id="qualityHint" role="status" hidden></div>
+      <div class="footnote"><i class="headphones"></i><span id="listeningHint">Use headphones to keep the other speaker out of your mic.</span></div>
+    </section>
+    <aside>
+      <section class="panel" id="setup">
+        <h2 id="setupTitle">New session</h2>
+        <div id="mode" class="segmented">
+          <button id="remoteMode" aria-pressed="false"><i class="globe"></i>Remote</button>
+          <button id="inpersonMode" aria-pressed="true"><i class="users-round"></i>In person</button>
+        </div>
+        <p id="modeHelp">Two cameras, two computers. Invite a guest with a private link.</p>
+        <form id="newRoom">
+          <label id="titleField">Session title<input id="title" maxlength="96" placeholder="Untitled session" autocomplete="off"></label>
+          <label>Your name<input id="name" maxlength="48" placeholder="Your name" required autocomplete="given-name"></label>
+          <label hidden id="keyField">Host key<input id="key" type="password" autocomplete="current-password"></label>
+          <label class="checkbox" hidden id="consentField"><input type="checkbox" id="consent"><span>I agree to be recorded. This browser saves a local copy and sends my recording to the host.</span></label>
+          <button class="primary" id="create" disabled><span id="createText">Create room</span><i class="arrow-right"></i></button>
+        </form>
+      </section>
+      <section class="panel" id="room" hidden>
+        <div class="roomTitle"><h2 id="roomTitle">Session</h2><i class="lock-keyhole"></i></div>
+        <div id="participants">
+          <div><span id="me">You</span><span class="badge" id="meStatus">Connecting</span></div>
+          <div id="otherRow"><span id="them">Guest</span><span class="badge" id="themStatus">Waiting</span></div>
+          <small id="peerFormat" hidden></small>
+        </div>
+        <section id="phoneTest" hidden></section>
+        <button id="invite" class="wide"><i class="link"></i><span id="inviteText">Copy guest link</span></button>
+        <p id="connectionHelp"></p>
+        <section id="vocaster" hidden>
+          <label class="checkbox"><input type="checkbox" id="isolated"><span>Separate Vocaster Two WAVs</span></label>
+          <p id="vocHelp"></p>
+          <button id="rescan" class="text"><i class="refresh-cw"></i>Check again</button>
+          <div id="waveMeters" hidden>
+            <div class="micStrip">
+              <div><div class="micLine"><strong>Host</strong><output id="hostDb">Input 5</output></div>
+                <meter aria-label="Host microphone level in dBFS" id="hostMeter" min="-60" max="0" low="-12" high="-3" optimum="-18" value="-60"></meter></div>
+              <button id="muteHost" class="muteButton" aria-pressed="false"><i class="mic"></i><span>Mute host</span></button>
+            </div>
+            <div class="micStrip">
+              <div><div class="micLine"><strong>Guest</strong><output id="guestDb">Input 6</output></div>
+                <meter aria-label="Guest microphone level in dBFS" id="guestMeter" min="-60" max="0" low="-12" high="-3" optimum="-18" value="-60"></meter></div>
+              <button id="muteGuest" class="muteButton" aria-pressed="false"><i class="mic"></i><span>Mute guest</span></button>
+            </div>
+            <p id="bothMuted" role="status" hidden>Both microphones are muted. The recording will be silent.</p>
+            <p id="micAlert" role="status" hidden></p>
+          </div>
+        </section>
+        <button id="record" class="primary" disabled><span class="recShape"></span><span id="recordText">Start recording</span></button>
+        <button id="stopMine" class="primary stop" hidden><span class="recShape"></span>Stop my recording</button>
+        <p id="instruction"></p>
+        <div class="row"><button id="leave" class="text"><i class="power"></i>Leave room</button><button id="closeRoom" class="text">End session</button></div>
+      </section>
+      <section class="panel backup">
+        <div class="backupTitle"><i class="hard-drive"></i><div><h3 id="backupTitle">Local backup</h3><span id="backupInfo">Checking browser storage…</span></div></div>
+        <p id="estimate" hidden></p>
+        <p id="capacity" hidden></p>
+        <progress id="progress" max="100" value="0" hidden></progress>
+        <p id="backupHelp">Each person records on their own computer. Interrupted uploads resume automatically.</p>
+        <button id="files" class="text" hidden>View recordings<i class="arrow-right"></i></button>
+      </section>
+    </aside>
+  </div>
+</main>
+<dialog id="cover" aria-label="Growth After Headcount cover">
+  <button class="toggle" aria-label="Close cover" id="hideCover"><i class="x"></i></button>
+  <img src="/GAH-Revenue.webp" alt="Growth After Headcount. The Race to build the One-Person Billion Dollar Company. Haris Odobasic." width="1024" height="1536">
+  <footer><a href="/icons/LICENSE" target="_blank" rel="noopener">Icon licence</a> · <a href="/fonts/Source-Sans-3-OFL.txt" target="_blank" rel="noopener">Font licence</a></footer>
+</dialog>
+<dialog id="drawer" aria-label="Recordings">
+  <div class="row"><h2>Recordings</h2><button class="toggle" id="dismiss" aria-label="Close recordings"><i class="x"></i></button></div>
+  <p id="fileError" role="alert" hidden></p>
+  <h3>On this computer</h3>
+  <p>Keep this browser profile and its site data until you have a verified copy. Reopen this address to resume pending uploads.</p>
+  <div id="localFiles"></div>
+  <section id="serverFiles"><h3 id="serverTitle">Host library</h3>
+  <div id="sessions"></div></section>
+</dialog>
+</body></html>

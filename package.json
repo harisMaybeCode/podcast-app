@@ -1,0 +1,32 @@
+{
+  "name": "gah-studio",
+  "version": "1.0.0",
+  "description": "Local-first recording studio for Growth After Headcount",
+  "main": "server.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "start": "node server.js",
+    "e2e": "node test/e2e.js",
+    "test:vault": "node test/recorder.js",
+    "test:mac": "python3 mac/test.py",
+    "test:mix": "node test/mix.js",
+    "test:mutes": "node test/mutes.js",
+    "test:4k": "node test/quality.js",
+    "test:phone": "node test/phone-link.js",
+    "test:direct": "node test/direct.js"
+  },
+  "license": "UNLICENSED",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

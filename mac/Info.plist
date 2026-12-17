@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.growthafterheadcount.studio.vocaster</string>
+  <key>CFBundleName</key>
+  <string>GAH Vocaster</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Record the host and guest on separate local tracks from your Vocaster Two.</string>
+</dict>
+</plist>

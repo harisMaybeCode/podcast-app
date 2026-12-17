@@ -1,0 +1,18 @@
+#phoneTest{container:phone / inline-size;border-bottom:1px solid var(--line);margin-bottom:10px;padding-bottom:15px}
+#room #phoneTest p{margin:0;line-height:1.35;overflow-wrap:anywhere}
+#phoneStart{margin-top:13px}
+#phoneLive{display:grid;grid-template-columns:minmax(0,190px) max-content;gap:18px;align-items:center;justify-content:center}
+#phoneQR{display:block;width:min(100%,190px);aspect-ratio:1;border:6px solid white;border-radius:9px;background:white;image-rendering:pixelated}
+#phoneQR:not([src]){display:none}
+#phoneControls{display:flex;flex-direction:column;align-items:flex-start}
+#phoneControls strong{font-size:18px;margin-bottom:5px}
+#phoneControls button{min-height:40px}
+#phoneStop{color:var(--soft)}
+#room #phoneTest #phoneKeep,#room #phoneTest #phoneError,#phoneTest #phoneManual{margin-top:12px}
+#phoneError{color:#ffb291}
+#phoneTest #phoneManual{font-size:14px}
+@container phone (max-width:290px){
+  #phoneLive{grid-template-columns:1fr;gap:10px;justify-items:center}
+  #phoneControls{flex-flow:row wrap;justify-content:center;gap:0 16px}
+  #phoneControls strong{width:100%;text-align:center;margin:0}
+}
