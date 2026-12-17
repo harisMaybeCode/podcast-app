@@ -15,6 +15,8 @@ Connect both XLR microphones and power on the interface. The device check only l
 
 Make a short test take before the interview. Allow microphone access for the app launching the studio when macOS asks. Speak into each microphone in turn and check the two files. The browser has separate recording permissions. For video sync, clap once on camera after recording starts. The WAVs can include audio from the countdown.
 
+**Pause recording** stops adding frames to both WAVs. The meters and mute controls remain active. The live audio feed sends silence during the pause. **Resume recording** continues the same files. In standalone mode the matching commands are `pause` and `resume`.
+
 Each software mute replaces that microphone with silence from the next audio buffer. It affects its WAV file, the studio level meter and the live mono mix. The other microphone keeps recording, so it can still pick up voices in the room. These controls leave the Vocaster hardware and its direct headphone monitoring alone.
 
 | File | Focusrite input | Source |

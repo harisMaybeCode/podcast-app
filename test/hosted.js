@@ -14,15 +14,27 @@ let stage='checking STUDIO_ORIGIN and the host key'
 const test4K=process.env.STUDIO_TEST_4K==='1'
 let fixtures
 
-async function participant(browser,url,name,password) {
-  const page=await browser.newPage()
+async function participant(browser,url,name,password,options) {
+  const page=await browser.newPage(options)
   page.setDefaultTimeout(30000)
-  await page.addInitScript(()=>{
+  await page.addInitScript(stallUpload=>{
     // Observe the actual peer connection without modifying its ICE policy.
     window.RTCPeerConnection=class extends RTCPeerConnection {
       constructor(...args) {super(...args); window.testPeer=this}
     }
-  })
+    if(!stallUpload)return
+    // Count actual encoder output, so a slow camera still produces enough
+    // data for part 10 before the host ends the take. Keep no media in RAM.
+    window.testChunks=0
+    const start=MediaRecorder.prototype.start
+    MediaRecorder.prototype.start=function(...args) {
+      this.addEventListener('dataavailable',event=>{if(event.data.size) window.testChunks++})
+      return start.apply(this,args)
+    }
+    document.addEventListener('click',event=>{
+      if(event.target.closest('#retryUpload'))window.testRetryPressed=true
+    },true)
+  },test4K&&!password)
   const response=await page.goto(url)
   assert(response.ok() && page.url()===url)
   await page.waitForSelector('#joinGuest:enabled')
@@ -42,7 +54,7 @@ async function participant(browser,url,name,password) {
     await page.fill('#guestName',name)
     await page.click('#joinGuest')
     await page.waitForSelector('#room:visible')
-    assert(await page.isHidden('#title')&&await page.isHidden('#record'))
+    assert(await page.isHidden('#title')&&await page.isHidden('#record')&&await page.isHidden('#pause'))
   }
   await page.waitForSelector('#preview:visible')
   if(test4K) await page.waitForFunction(()=>{
@@ -108,7 +120,7 @@ async function run() {
     media.push('--use-file-for-fake-video-capture='+camera,'--use-file-for-fake-audio-capture='+mic)
   }
   stage='starting headless Chrome'
-  const {chromium}=await import('playwright-core')
+  const {chromium,devices}=await import('playwright-core')
   const browser=await chromium.launch({channel:'chrome',headless:true,args:[
     '--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required',...media
   ]})
@@ -139,32 +151,78 @@ async function run() {
     await host.click('#invite')
     const invite=await host.evaluate(()=>window.testInvite)
     assert(invite===origin+'/#'+new URLSearchParams({room:room.id,guest:room.guestToken}))
-    const guest=await participant(browser,invite.replace('/#','/?relay#'),'Test guest')
+    const mobile=test4K?{...devices['Pixel 7'],viewport:{width:390,height:844}}:undefined
+    const guest=await participant(browser,invite.replace('/#','/?relay#'),'Test guest',undefined,mobile)
     assert(await guest.locator('#capacity').isHidden())
     const both=[host,guest]
     stage='verifying live audio and video over TURN in both directions'
     await Promise.all(both.map(checkRelay))
     // Drop the first guest media request. Completion requires an automatic retry.
-    let failedPart, retried=false
-    await guest.route('**/api/rooms/*/tracks/*/parts/*',route=>{
+    let failedPart,retried=false,blockedHash,retryHash,routeFailed=false
+    async function simulateInterruption(route) {
       const path=new URL(route.request().url()).pathname
       if(!failedPart) {
         failedPart=path
         return route.abort('internetdisconnected')
       }
       if(path===failedPart) retried=true
+      // Simulate ten confirmed parts followed by a persistent retryable
+      // failure on the phone. Only a tap on the real retry button clears it.
+      if(test4K&&path.endsWith('/parts/10')) {
+        const hash=route.request().headers()['x-sha256']
+        if(!await guest.evaluate(()=>!!window.testRetryPressed)) {
+          blockedHash??=hash
+          return route.fulfill({status:503,json:{error:'Temporary upload interruption.'}})
+        }
+        retryHash=hash
+      }
       return route.continue()
+    }
+    // Playwright dispatches route callbacks outside run()'s catch. Do not let
+    // a page closing mid-request print a raw browser or request error.
+    await guest.route('**/api/rooms/*/tracks/*/parts/*',async route=>{
+      try { await simulateInterruption(route) }
+      catch {
+        routeFailed=true
+        await route.abort().catch(()=>{})
+      }
     })
     stage='recording both participants'
     await host.click('#record')
     await Promise.all(both.map(p=>p.waitForFunction(()=>document.querySelector('#phase').innerText==='Recording')))
-    await wait(3500)
-    await host.click('#record')
+    assert.equal((await host.innerText('#record')).trim(),'Finish recording')
+    if(test4K) {
+      stage='capturing at least eleven guest media chunks'
+      await guest.waitForFunction(()=>window.testChunks>=11)
+    } else await wait(3500)
+    const timeout=test4K?120000:30000
+    stage='finishing the recording'
+    if(test4K) {
+      await Promise.all([
+        host.waitForResponse(r=>r.ok()&&r.url().endsWith('/finish'),{timeout}),
+        host.click('#record')
+      ])
+      stage='checking the interrupted phone upload after ten parts'
+      if(!blockedHash)await guest.waitForResponse(r=>r.status()===503&&r.url().endsWith('/parts/10'),{timeout})
+      await guest.waitForSelector('#retryUpload:visible',{timeout})
+      const {tracks}=await (await request('/tracks')).json()
+      const partial=tracks.find(t=>t.role==='guest')
+      assert(partial&&!partial.complete&&partial.parts===10&&blockedHash)
+      assert(tracks.some(t=>t.role==='host'&&t.complete))
+      assert.doesNotMatch(await host.innerText('#finishStatus'),/Both recordings verified/)
+      stage='retrying the same guest part on the phone'
+      await guest.tap('#retryUpload')
+    } else await host.click('#record')
     stage='waiting for both uploads'
     await Promise.all(both.map(p=>p.waitForFunction(()=>document.querySelector('#backupTitle').innerText==='Upload complete',
-      null,{timeout:test4K?120000:30000})))
-    assert(retried)
+      null,{timeout})))
+    await host.waitForFunction(()=>document.querySelector('#finishStatus').innerText.includes('Both recordings verified'))
+    assert(!routeFailed&&retried)
     console.log('Guest retried the interrupted upload automatically.')
+    if(test4K) {
+      assert.equal(retryHash,blockedHash)
+      console.log('Mobile guest recovered after ten confirmed parts. The same bytes were retried.')
+    }
     stage='checking uploaded tracks'
     const {takes,tracks}=await (await request('/tracks')).json()
     assert(takes.length===1 && tracks.length===2)

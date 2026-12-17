@@ -24,11 +24,11 @@ private final class LiveMix {
         send(["event": "mixError", "message": "Live mix interrupted. Both WAV tracks continue to record locally."])
     }
 
-    func write(_ samples: UnsafeBufferPointer<SIMD2<Float>>) {
+    func write(_ samples: UnsafeBufferPointer<SIMD2<Float>>, silent: Bool) {
         guard !failed else { return }
         for sample in samples {
             // 0.5 * (host + guest) * 32768, clipped to signed 16-bit PCM.
-            let value = Int16(min(32767, max(-32768, ((sample.x + sample.y) * 16384).rounded())))
+            let value: Int16 = silent ? 0 : Int16(min(32767, max(-32768, ((sample.x + sample.y) * 16384).rounded())))
             pending.append(UInt8(truncatingIfNeeded: value))
             pending.append(UInt8(truncatingIfNeeded: value >> 8))
         }
@@ -108,6 +108,8 @@ final class Tracks {
     private let host: MonoWAV, guest: MonoWAV
     private let mix: LiveMix?
     private(set) var peaks = SIMD2<Float>.zero
+    // Commands use the continuous input clock. Only recorded frames reach disk.
+    private(set) var inputFrames = 0
     private(set) var frames = 0
 
     init(at directory: URL, mixEnabled: Bool) throws {
@@ -122,9 +124,10 @@ final class Tracks {
         guest = try MonoWAV(directory.appendingPathComponent("guest.wav"))
     }
 
-    func append(_ samples: UnsafeBufferPointer<SIMD2<Float>>) throws {
-        var left = Data(capacity: samples.count * 3)
-        var right = Data(capacity: samples.count * 3)
+    func append(_ samples: UnsafeBufferPointer<SIMD2<Float>>, paused: Bool) throws {
+        let capacity = paused ? 0 : samples.count * 3
+        var left = Data(capacity: capacity)
+        var right = Data(capacity: capacity)
         func pack(_ sample: Float, into data: inout Data) {
             let value = Int32(min(8_388_607, max(-8_388_608, (sample * 8_388_608).rounded())))
             data.append(UInt8(truncatingIfNeeded: value))
@@ -133,15 +136,21 @@ final class Tracks {
         }
         for frame in samples {
             guard frame.x.isFinite && frame.y.isFinite else { throw Failure("Invalid input sample.") }
-            pack(frame.x, into: &left)
-            pack(frame.y, into: &right)
             peaks.x = max(peaks.x, min(1, abs(frame.x)))
             peaks.y = max(peaks.y, min(1, abs(frame.y)))
+            if !paused {
+                pack(frame.x, into: &left)
+                pack(frame.y, into: &right)
+            }
         }
-        try host.append(left)
-        try guest.append(right)
-        frames += samples.count
-        mix?.write(samples)
+        if !paused {
+            try host.append(left)
+            try guest.append(right)
+            frames += samples.count
+        }
+        inputFrames += samples.count
+        // Keep the worklet supplied without buffering private speech for resume.
+        mix?.write(samples, silent: paused)
     }
 
     func clearPeaks() { peaks = .zero }

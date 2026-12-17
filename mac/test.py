@@ -111,6 +111,53 @@ with tempfile.TemporaryDirectory() as root:
                 assert abs(mixed - round(sum(expected) * 16384)) <= (0 if host and guest else 1)
         print("Mute acknowledgements, both 24-bit WAVs, levels and 16-bit pipe match at each frame")
 
+    directory = Path(root) / "paused"
+    process, mix = launch_mix(directory)
+    with process, mix:
+        pcm = bytearray()
+        reader = threading.Thread(target=lambda: pcm.extend(mix.read()))
+        reader.start()
+        assert read_event(process, "started")["canPause"]
+        read_event(process, "levels")
+        command(process, "pause")
+        first = read_event(process, "pause")
+        cut = first["frame"]
+        assert first["paused"] and first["inputFrame"] == cut > 0
+        read_event(process, "levels")
+        command(process, "host off")
+        muted = read_event(process, "mutes")
+        assert muted["hostMuted"] and muted["frame"] == cut < muted["inputFrame"]
+        for _ in range(2):
+            levels = read_event(process, "levels")
+        assert levels["host"] == 0 and levels["guest"] == 0.25
+        command(process, "resume")
+        resume = read_event(process, "pause")
+        assert not resume["paused"] and resume["frame"] == cut
+        for _ in range(2):
+            read_event(process, "levels")
+        command(process, "pause")
+        second = read_event(process, "pause")
+        assert second["paused"] and second["frame"] > cut
+        read_event(process, "levels")
+        command(process, "stop")
+        end = read_event(process, "stopped")
+        assert process.wait(timeout=5) == 0
+        reader.join(timeout=3)
+        frames = end["frames"]
+        assert frames == second["frame"] == cut + second["inputFrame"] - resume["inputFrame"]
+        assert end["inputFrames"] > second["inputFrame"]
+        assert len(pcm) == end["inputFrames"] * 2
+        assert any(pcm[:2 * cut])
+        assert not any(pcm[2 * cut:2 * resume["inputFrame"]])
+        assert any(pcm[2 * resume["inputFrame"]:2 * second["inputFrame"]])
+        assert not any(pcm[2 * second["inputFrame"]:])
+        for role in ("host", "guest"):
+            with wave.open(str(directory / f"{role}.wav")) as wav:
+                assert wav.getnframes() == frames
+                assert any(wav.readframes(cut))
+                assert any(wav.readframes(frames - cut)) == (role == "guest")
+        print("Pause omits both WAV spans, keeps mute and meters live, silences mix, stops while paused")
+
     for mode in ("blocked", "disconnected"):
         directory = Path(root) / mode
         process, mix = launch_mix(directory)

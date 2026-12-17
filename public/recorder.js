@@ -1,4 +1,6 @@
 // The database is the source of truth. Network retries never touch the capture stream.
+import {partBytes} from './part-bytes.js'
+
 const PART_SIZE = 4 * 1024 * 1024
 const browserHint = 'Open the link in Safari 18.4 or newer on iPhone, Chrome on Android, or Chrome or Edge on a computer.'
 const recordingLock = id => 'gah-record:' + id
@@ -8,21 +10,33 @@ const partRange = id => IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]
 function openDatabase() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open('gah-recordings', 1)
+    const timer = setTimeout(() => {
+      req.onsuccess = () => req.result.close()
+      reject(new Error('Browser storage did not open.'))
+    }, 20000)
     req.onupgradeneeded = () => {
       req.result.createObjectStore('tracks', {keyPath: 'id'})
       req.result.createObjectStore('parts')
     }
-    req.onerror = () => reject(req.error)
-    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => { clearTimeout(timer); reject(req.error) }
+    req.onsuccess = () => { clearTimeout(timer); resolve(req.result) }
   })
 }
 
 function read(db, store, key) {
   return new Promise((resolve, reject) => {
-    const table = db.transaction(store).objectStore(store)
+    const tx = db.transaction(store)
+    const table = tx.objectStore(store)
     const req = key === undefined ? table.getAll() : table.get(key)
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    const timer = setTimeout(() => {
+      try { tx.abort() } catch {}
+      reject(new Error('Browser storage did not respond.'))
+    }, 20000)
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      try { resolve(req.result) } catch (error) { reject(error) }
+    }
+    tx.onabort = () => { clearTimeout(timer); reject(tx.error || new Error('Browser storage read failed.')) }
   })
 }
 
@@ -34,8 +48,14 @@ function write(db, id, update) {
     const tracks = tx.objectStore('tracks')
     const req = tracks.get(id)
     let row
-    tx.oncomplete = () => resolve(row)
-    tx.onabort = () => reject(tx.error || new Error('Could not write to browser storage.'))
+    const timer = setTimeout(() => {
+      // Only report a failed write once abort succeeds. A committed part
+      // must not also be included in the emergency in-memory suffix.
+      try { tx.abort() } catch { return }
+      reject(new Error('Browser storage did not respond.'))
+    }, 30000)
+    tx.oncomplete = () => { clearTimeout(timer); resolve(row) }
+    tx.onabort = () => { clearTimeout(timer); reject(tx.error || new Error('Could not write to browser storage.')) }
     req.onsuccess = () => {
       try {
         row = update(req.result, tx.objectStore('parts'))
@@ -89,14 +109,31 @@ export function checkRecorder(stream) {
   return createRecorder(stream).mime
 }
 
-async function request(row, path, body, headers, direct) {
+// A suspended browser can leave fetch or response.json pending even after an
+// abort. Race the whole operation, never a write to the local part cursor.
+async function attempt(job, operation) {
+  const controller = job.controller = new AbortController()
+  const {signal} = controller
+  const timer = setTimeout(() => controller.abort(new DOMException('Upload timed out.', 'TimeoutError')), 120000)
+  try {
+    return await Promise.race([
+      new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true})),
+      operation(signal)
+    ])
+  } finally {
+    clearTimeout(timer)
+    job.controller = null
+  }
+}
+
+async function request(row, path, body, headers, direct, signal) {
   const url = '/api/rooms/' + encodeURIComponent(row.room) + '/tracks/' + row.id + path
   // The opt-in Mac test sends originals only to the host via the call.
   // Persist that decision across reloads, even before /api/config is available.
   const response = row.direct ? await direct(row, path, body, headers) : await fetch(url, {
     method: path === '/finish' ? 'POST' : 'PUT',
     body, headers: {...headers, Authorization: 'Bearer ' + row.token},
-    signal: AbortSignal.timeout(120000), priority: 'low', redirect: 'error'
+    signal, priority: 'low', redirect: 'error'
   })
   // A tunnel or captive portal can return HTML with a successful HTTP status.
   // Keep the part cursor and credentials until the studio confirms the write.
@@ -112,22 +149,38 @@ async function request(row, path, body, headers, direct) {
   throw error
 }
 
-async function sendPart(row, blob, direct) {
-  if (!blob) throw new Error('A local part is missing.')
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))
+async function sendPart(row, index, bytes, direct, signal) {
+  // Upload exactly the bytes we hashed. Fetching the IndexedDB Blob itself
+  // would make Safari open the backing file a second time.
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  signal.throwIfAborted()
   const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
-  await request(row, '/parts/' + row.uploaded, blob, {
+  await request(row, '/parts/' + index, bytes, {
     'Content-Type': 'application/octet-stream', 'X-SHA256': digest, 'X-Take': row.take
-  }, direct)
+  }, direct, signal)
 }
 
 export class Vault {
   constructor(onChange = () => {}) {
     this.onChange = onChange
     this.rows = new Map()
-    this.jobs = new Set()
+    this.jobs = new Map()
+    this.repairs = new Map()
     this.delays = new Map()
     this.tails = new Map()
+  }
+
+  async database() {
+    if (!this.connection) {
+      this.connection = openDatabase().then(db => {
+        db.onclose = () => { this.connection = null }
+        return db
+      }).catch(error => {
+        this.connection = null
+        throw error
+      })
+    }
+    return this.connection
   }
 
   async init() {
@@ -137,19 +190,29 @@ export class Vault {
       throw new Error('This browser cannot back up recordings locally. ' + browserHint)
     }
     try {
-      this.db = await openDatabase()
+      await this.database()
       this.channel = new BroadcastChannel('gah-recordings')
     } catch {
       throw new Error('Allow site storage and use a regular browser tab for local backups. ' + browserHint)
     }
-    this.channel.onmessage = ({data: id}) => this.refresh(id).catch(console.error)
-    window.addEventListener('online', () => {
-      for (const id of this.rows.keys()) this.retry(id).catch(console.error)
-    })
+    this.channel.onmessage = ({data}) => {
+      if (typeof data === 'string') this.refresh(data).catch(console.error)
+      else if (data?.retry && this.jobs.has(data.retry)) this.restart(data.retry)
+    }
+    const wake = () => {
+      for (const row of this.rows.values()) {
+        if (row.parts && row.status !== 'synced' && !this.delays.get(row.id)?.terminal) {
+          this.retry(row.id, false).catch(console.error)
+        }
+      }
+    }
+    window.addEventListener('online', wake)
+    window.addEventListener('pageshow', event => { if (event.persisted) wake() })
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) wake() })
     window.addEventListener('pagehide', () => {
       if (this.session) this.end(this.session, 'The recording page closed.')
     })
-    for (const row of await read(this.db, 'tracks')) {
+    for (const row of await read(await this.database(), 'tracks')) {
       this.publish(row)
       await this.recover(row.id)
     }
@@ -157,11 +220,25 @@ export class Vault {
   }
 
   publish(row) {
-    const {token, ...visible} = row
+    const {token, sentAhead, ...visible} = row
     if ((this.rows.get(row.id)?.version || 0) > row.version) return
+    if (row.status === 'synced') {
+      clearTimeout(this.delays.get(row.id)?.timer)
+      this.delays.delete(row.id)
+      this.repairs.delete(row.id)
+    }
     const delay = this.delays.get(row.id)
+    // Keep uploaded in IndexedDB as the first unconfirmed index, including
+    // for older tabs. Only the UI counts confirmed parts beyond a gap.
+    visible.recovered = sentAhead?.filter(index => index > row.uploaded).length || 0
+    visible.uploaded += visible.recovered
+    const unreadable = this.jobs.get(row.id)?.unreadable || delay?.unreadable
+    visible.unreadable = row.status === 'synced' ? 0 : unreadable?.length || 0
+    if (visible.unreadable && row.status !== 'synced') {
+      visible.error = 'Could not read part ' + (unreadable[0] + 1) + '. Sending the remaining parts.'
+    }
     if (delay && visible.status !== 'synced') {
-      visible.error = visible.error || delay.message
+      visible.error = delay.message || visible.error
       if (delay.blocked && visible.status !== 'recording') visible.status = 'error'
     }
     if (this.tails.has(row.id)) {
@@ -173,17 +250,18 @@ export class Vault {
   }
 
   async refresh(id) {
-    const row = await read(this.db, 'tracks', id)
+    const row = await read(await this.database(), 'tracks', id)
     if (row) return this.publish(row)
     const old = this.rows.get(id)
     if (this.rows.delete(id)) this.onChange({...old, deleted: true})
   }
 
   async change(id, update) {
-    const row = await write(this.db, id, update)
+    const row = await write(await this.database(), id, update)
     if (row) this.publish(row)
     else await this.refresh(id)
-    this.channel.postMessage(id)
+    // A notification failure cannot undo a committed IndexedDB write.
+    try { this.channel.postMessage(id) } catch {}
     return this.rows.get(id)
   }
 
@@ -238,11 +316,18 @@ export class Vault {
       recorder.onerror = event => this.end(session, event.error?.message || 'The browser encoder stopped.')
       recorder.onstop = () => this.finish(session)
       recorder.start(1000)
+      session.started = true
       session.disconnected = () => this.end(session, 'An input disconnected. Check the end of the file.')
       for (const track of stream.getTracks()) track.addEventListener('ended', session.disconnected)
       if (session.stopping) recorder.stop()
+      else if (session.pauseRequested) this.setPaused(true)
       return row
     } catch (error) {
+      if (session.started) {
+        this.end(session, 'The browser could not pause recording.')
+        await session.done
+        throw error
+      }
       this.session = null
       session.resolve()
       if (this.rows.has(id)) await this.change(id, () => null)
@@ -253,22 +338,42 @@ export class Vault {
   async save(session, data) {
     const {id} = session
     if (this.tails.has(id)) return this.tails.get(id).push(data)
+    let offset = 0
     try {
-      await this.change(id, (row, parts) => {
-        for (let offset = 0; offset < data.size; offset += PART_SIZE) {
-          parts.add(data.slice(offset, offset + PART_SIZE), [id, row.parts++])
-        }
-        row.bytes += data.size
-        return row
-      })
-      this.queue(id)
+      // An event after backgrounding can be much larger than one part.
+      // Materialize at most 4 MiB at a time and commit it with its manifest.
+      while (offset < data.size) {
+        const length = Math.min(PART_SIZE, data.size - offset)
+        const bytes = await partBytes(data.slice(offset, offset + length))
+        if (bytes.byteLength !== length) throw new Error('Incomplete camera data.')
+        await this.change(id, (row, parts) => {
+          parts.add(bytes, [id, row.parts++])
+          row.bytes += length
+          return row
+        })
+        offset += length
+        this.queue(id)
+      }
     } catch {
       // Do not continue indefinitely in RAM when disk fills up. Keep just the
       // unwritten suffix for an immediate emergency export from this tab.
-      this.tails.set(id, [data])
+      this.tails.set(id, [offset ? data.slice(offset) : data])
       session.reason = 'Local storage failed. Only the saved prefix can be uploaded.'
       this.end(session, session.reason)
     }
+  }
+
+  setPaused(paused) {
+    const session = this.session
+    if (!session || session.stopping) throw new Error('No active recording to pause or resume.')
+    // start() may still be acquiring the lock and saving the initial row.
+    if (!session.started) { session.pauseRequested = paused; return }
+    const recorder = session.recorder
+    if (recorder.state === 'inactive') throw new Error('The browser recorder stopped.')
+    if (recorder.state === (paused ? 'paused' : 'recording')) return
+    const action = paused ? 'pause' : 'resume'
+    if (typeof recorder[action] !== 'function') throw new Error('This browser cannot ' + action + ' recording.')
+    recorder[action]()
   }
 
   end(session, reason) {
@@ -308,76 +413,150 @@ export class Vault {
 
   queue(id) {
     const row = this.rows.get(id)
-    if (!row?.parts || row.status === 'synced' || row.status === 'error' || this.jobs.has(id) || this.delays.get(id)?.waiting) return
+    if (!row?.parts || row.status === 'synced' || this.jobs.has(id) || this.delays.get(id)?.waiting) return
     if (row.status === 'recording' && row.uploaded >= row.parts) return
-    this.jobs.add(id)
+    const job = {direct: row.direct, unreadable: []}
+    this.jobs.set(id, job)
     navigator.locks.request(uploadLock(id), {ifAvailable: true}, async lock => {
-      if (lock) await this.upload(id)
+      if (lock) await this.upload(id, job)
       else await this.refresh(id)
       return !!lock
     }).then(owned => {
       this.jobs.delete(id)
       // A part may have arrived just as the upload worker was exiting.
-      if (owned) this.queue(id)
-      else setTimeout(() => this.queue(id), 8000)
+      if (owned || job.restart) this.queue(id)
+      else setTimeout(() => this.queue(id), 2500)
     }).catch(error => {
       this.jobs.delete(id)
-      const attempt = (this.delays.get(id)?.attempt || 0) + 1
-      const blocked = [400, 401, 403, 404, 410, 413, 415, 422].includes(error.status)
-      const message = error.status === 507
-        ? 'Server storage full. Save a local copy. Upload will retry.'
-        : blocked ? error.message + ' Save a local copy.' : 'Upload paused. Retrying automatically.'
-      const delay = {attempt, blocked, message, waiting: true}
+      if (job.restart) return this.queue(id)
+      const count = (this.delays.get(id)?.attempt || 0) + 1
+      const {status} = error
+      const terminal = [400, 401, 403, 404, 410, 413, 415, 422].includes(status) ||
+        (status === 409 && !error.repair)
+      const local = error.local && this.rows.get(id)?.status !== 'recording'
+      const blocked = terminal || (local && count >= 2)
+      const part = job.index === undefined ? 'Upload' : 'Part ' + (job.index + 1)
+      let message
+      if (error.local) {
+        message = 'Could not read part ' + (job.unreadable[0] + 1) + ' on this device. ' +
+          (blocked ? 'Keep the local recording. Reopen this page in the same browser and retry.' : 'Retrying from local storage.')
+      } else if (status === 507) {
+        message = 'Server storage full. Save a local copy. Upload will retry.'
+      } else if (terminal) {
+        message = part + ' rejected (HTTP ' + status + '). Save a local copy and contact the host.'
+      } else if (job.direct) {
+        message = 'Transfer interrupted. Keep both people in the room to retry.'
+      } else if (error.name === 'TimeoutError') {
+        message = part + ' timed out. Retrying automatically.'
+      } else {
+        message = part + ' not confirmed' + (status ? ' (HTTP ' + status + ')' : '') + '. Check your connection. Retrying automatically.'
+      }
+      const delay = {attempt: count, blocked, terminal, message, waiting: true, unreadable: job.unreadable}
       this.delays.set(id, delay)
       this.refresh(id).catch(console.error)
       if (!blocked) delay.timer = setTimeout(() => {
+        if (this.delays.get(id) !== delay) return
         delay.waiting = false
         this.queue(id)
-      }, Math.min(60000, 1000 * 2 ** (attempt - 1)))
+      }, Math.min(60000, 1000 * 2 ** (count - 1)))
     })
   }
 
-  async upload(id) {
-    while (true) {
-      const row = await read(this.db, 'tracks', id)
+  async storedBytes(id, index, count, signal) {
+    const readAt = async i => read(await this.database(), 'parts', [id, i])
+    return partBytes(await readAt(index), signal, {index, count, readAt})
+  }
+
+  async upload(id, job) {
+    let index = 0
+    while (!job.restart) {
+      const row = await attempt(job, async () => read(await this.database(), 'tracks', id))
+      if (job.restart) return
       if (!row || row.status === 'synced' || !row.parts) {
         await this.refresh(id)
         return
       }
-      if (row.uploaded < row.parts) {
-        await sendPart(row, await read(this.db, 'parts', [id, row.uploaded]), this.directUpload)
-        this.delays.delete(id)
-        await this.change(id, current => {
-          current.uploaded++
-          return current
-        })
-      } else {
-        if (row.status === 'recording') return
-        const {take, name, startedAt, mime, bytes, parts, interrupted} = row
+      // A bad legacy Blob must not strand every later, readable part. Keep
+      // holes in place and never send a finish until every index is confirmed.
+      index = Math.max(index, row.uploaded)
+      const ahead = new Set(row.sentAhead)
+      while (index > row.uploaded && ahead.has(index)) index++
+      if (index < row.parts) {
+        job.index = index
+        let bytes
         try {
-          await request(row, '/finish', JSON.stringify({take, name, startedAt, mime, bytes, parts, interrupted}), {
-            'Content-Type': 'application/json'
-          }, this.directUpload)
+          bytes = await attempt(job, signal => this.storedBytes(id, index, row.parts, signal))
         } catch (error) {
-          if (error.status === 409 && Number.isInteger(error.missing) && error.missing >= 0 && error.missing < parts) {
-            await this.change(id, current => ({...current, uploaded: error.missing}))
-          }
-          throw error
+          if (job.restart) return
+          job.unreadable.push(index++)
+          this.publish(row)
+          continue
         }
+        if (job.restart) return
+        await attempt(job, signal => sendPart(row, index, bytes, this.directUpload, signal))
         this.delays.delete(id)
         await this.change(id, current => {
-          current.status = 'synced'
-          delete current.token
+          if (!current || current.status === 'synced') return current
+          const sent = new Set(current.sentAhead)
+          sent.add(index)
+          while (sent.delete(current.uploaded)) current.uploaded++
+          if (sent.size) current.sentAhead = [...sent]
+          else delete current.sentAhead
           return current
         })
-        return
+        index++
+        continue
       }
+      if (row.uploaded < row.parts) throw Object.assign(new Error('Unreadable local parts.'), {local: true})
+      if (row.status === 'recording') return this.publish(row)
+      job.index = undefined
+      const {take, name, startedAt, mime, bytes, parts, interrupted} = row
+      try {
+        await attempt(job, signal => request(row, '/finish',
+          JSON.stringify({take, name, startedAt, mime, bytes, parts, interrupted}),
+          {'Content-Type': 'application/json'}, this.directUpload, signal))
+      } catch (error) {
+        if (error.status === 409 && Number.isInteger(error.missing) && error.missing >= 0 && error.missing < parts) {
+          // A repeated rejection of the same repair needs manual intervention.
+          const repairs = this.repairs.get(id) || new Set()
+          if (!repairs.has(error.missing)) {
+            repairs.add(error.missing)
+            this.repairs.set(id, repairs)
+            await this.change(id, current => ({...current, uploaded: error.missing, sentAhead: []}))
+            error.repair = true
+          }
+        }
+        throw error
+      }
+      this.repairs.delete(id)
+      this.delays.delete(id)
+      await this.change(id, current => {
+        current.status = 'synced'
+        delete current.token
+        delete current.sentAhead
+        return current
+      })
+      return
     }
   }
 
-  async retry(id) {
+  restart(id) {
+    const job = this.jobs.get(id)
+    if (!job) return
+    job.restart = true
+    // Do not race an ordered data-channel transfer. Its own deadline and
+    // acknowledgement complete before this worker releases the upload lock.
+    if (!job.direct) job.controller?.abort()
+  }
+
+  async retry(id, manual = true) {
     clearTimeout(this.delays.get(id)?.timer)
     this.delays.delete(id)
+    if (manual) {
+      this.repairs.delete(id)
+      try { this.channel.postMessage({retry: id}) } catch {}
+    }
+    this.restart(id)
     await this.refresh(id)
     if (this.rows.get(id)?.status === 'recording' && this.session?.id !== id) return this.recover(id)
     this.queue(id)
@@ -398,31 +577,45 @@ export class Vault {
       }
     }
     const output = handle && await handle.createWritable()
-    // On phones, compose the IndexedDB Blob references in batches. Never
-    // decode the recording into an ArrayBuffer or base64 string in JS memory.
+    // Rebuild legacy Blobs from validated bytes before combining them. A
+    // missing backing file can silently make a Blob made from Blobs shorter.
     const blocks = [], batch = []
-    let batchBytes = 0
-    try {
-      for (let i = 0; i < row.parts + tail.length; i++) {
-        const part = i < row.parts ? await read(this.db, 'parts', [id, i]) : tail[i - row.parts]
-        if (!part) throw new Error('A local part is missing. Check the server copy.')
-        if (output) await output.write(part)
-        else {
-          batch.push(part)
-          batchBytes += part.size
-          if (batchBytes >= 16 * 1024 * 1024 || batch.length >= 64) {
-            blocks.push(new Blob(batch))
-            batch.length = batchBytes = 0
-          }
+    let batchBytes = 0, total = 0
+    const expected = row.bytes + tail.reduce((sum, part) => sum + part.size, 0)
+    const append = async (part, number) => {
+      let bytes
+      try {
+        bytes = part ? await partBytes(part) : await this.storedBytes(id, number - 1, row.parts)
+      }
+      catch { throw new Error('Could not read local part ' + number + '. Keep the recording and retry the upload.') }
+      total += bytes.byteLength
+      if (output) await output.write(bytes)
+      else {
+        batch.push(bytes)
+        batchBytes += bytes.byteLength
+        if (batchBytes >= 16 * 1024 * 1024 || batch.length >= 64) {
+          blocks.push(new Blob(batch))
+          batch.length = batchBytes = 0
         }
       }
+    }
+    try {
+      for (let i = 0; i < row.parts; i++) {
+        await append(null, i + 1)
+      }
+      for (const [i, part] of tail.entries()) {
+        for (let offset = 0; offset < part.size; offset += PART_SIZE) {
+          await append(part.slice(offset, offset + PART_SIZE), row.parts + i + 1)
+        }
+      }
+      if (total !== expected) throw new Error('The saved size is incomplete. Keep the recording and retry the upload.')
       if (output) {
         await output.close()
         this.tails.delete(id)
         await this.refresh(id)
       } else {
         const file = new Blob([...blocks, ...batch], {type: row.mime.split(';')[0]})
-        if (file.size !== row.bytes + tail.reduce((sum, part) => sum + part.size, 0)) {
+        if (file.size !== expected) {
           throw new Error('This browser could not assemble the full file. Keep this tab open and retry the upload.')
         }
         const link = document.createElement('a')

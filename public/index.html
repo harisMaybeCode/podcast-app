@@ -48,7 +48,11 @@
           <button id="cancelWait" class="text">Cancel</button>
         </div>
         <p id="entryError" role="alert" hidden></p>
-        <button id="recover" class="text" hidden>Recover recordings</button>
+        <div id="recoveryPanel" hidden>
+          <strong id="recoveryStatus" role="status"></strong>
+          <p id="recoveryHelp"></p>
+          <button id="recover" class="text">Recover recordings</button>
+        </div>
       </div>
     </div>
   </div>
@@ -151,8 +155,12 @@
             <p id="micAlert" role="status" hidden></p>
           </div>
         </section>
-        <button id="record" class="primary" disabled><span class="recShape"></span><span id="recordText">Start recording</span></button>
-        <button id="stopMine" class="primary stop" hidden><span class="recShape"></span>Stop my recording</button>
+        <button id="pause" class="wide" hidden disabled>Pause recording</button>
+        <button id="record" class="primary" hidden disabled><span class="recShape"></span><span id="recordText">Start recording</span></button>
+        <section id="finish" hidden>
+          <h3 id="finishStatus" role="status"></h3>
+          <p id="finishDetails"></p>
+        </section>
         <p id="instruction"></p>
         <div class="row"><button id="leave" class="text"><i class="power"></i>Leave room</button><button id="closeRoom" class="text">End session</button></div>
       </section>
@@ -160,8 +168,9 @@
         <div class="backupTitle"><i class="hard-drive"></i><div><h3 id="backupTitle">Local backup</h3><span id="backupInfo">Checking browser storage…</span></div></div>
         <p id="estimate" hidden></p>
         <p id="capacity" hidden></p>
-        <progress id="progress" max="100" value="0" hidden></progress>
+        <progress id="progress" aria-label="Upload progress" max="100" value="0" hidden></progress>
         <p id="backupHelp">Each person records on their own computer. Interrupted uploads resume automatically.</p>
+        <button id="retryUpload" class="wide" hidden><i class="refresh-cw"></i>Retry upload</button>
         <button id="files" class="text" hidden>View recordings<i class="arrow-right"></i></button>
       </section>
     </aside>
@@ -175,8 +184,8 @@
 <dialog id="drawer" aria-label="Recordings">
   <div class="row"><h2>Recordings</h2><button class="toggle" id="dismiss" aria-label="Close recordings"><i class="x"></i></button></div>
   <p id="fileError" role="alert" hidden></p>
-  <h3>On this computer</h3>
-  <p>Keep this browser profile and its site data until you have a verified copy. Reopen this address to resume pending uploads.</p>
+  <h3>On this device</h3>
+  <p>Keep this tab visible and your screen unlocked until uploads finish. Use this same browser to resume.</p>
   <div id="localFiles"></div>
   <section id="serverFiles"><h3 id="serverTitle">Host library</h3>
   <div id="sessions"></div></section>

@@ -74,22 +74,31 @@ export class Library {
     const {guest, room} = this.context()
     const guestRoom = guest && (room?.id || new URLSearchParams(location.hash.slice(1)).get('room'))
     const rows = [...this.rows.values()]
-      .filter(row => !guest || (row.role === 'guest' && row.room === guestRoom))
+      .filter(row => !guest || (row.role === 'guest' && (!guestRoom || row.room === guestRoom)))
       .sort((a,b) => b.startedAt - a.startedAt)
     const container = byId('localFiles')
     const lines = rows.map(row => {
       const session = this.rooms.get(row.room)?.title || 'Session ' + row.room.slice(0,8)
       const title = (row.name || role(row.role)) + ' · ' + session
-      const status = {
+      const status = row.unreadable && row.status!=='synced' ? 'Recovery needed' : {
         synced: row.interrupted ? 'Recovered portion saved to host' : 'Saved to host',
         recording: 'Recording',
         pending: row.uploaded < row.parts ? 'Uploading' : 'Checking upload',
         interrupted: 'Interrupted',
         error: row.parts ? 'Upload failed' : 'Recording stopped'
       }[row.status]
-      const progress = row.status !== 'synced' && row.parts ? ' · ' + row.uploaded + '/' + row.parts + ' parts sent' : ''
-      const subtitle = when(row.startedAt) + ' · ' + size(row.bytes) + ' · ' + status + progress
-      const line = file(title, subtitle, row.error)
+      const pending = row.status !== 'synced' && row.parts
+      const progress = pending ? ' · ' + row.uploaded + ' of ' + row.parts + ' parts confirmed' : ''
+      const line = file(title, when(row.startedAt) + ' · ' + size(row.bytes), status + progress)
+      const info = line.firstElementChild
+      if (pending) {
+        const bar = node('progress')
+        bar.max = row.parts
+        bar.value = row.uploaded
+        bar.setAttribute('aria-label','Parts confirmed')
+        info.append(bar)
+      }
+      if (row.error) info.append(node('small',row.error,'problem'))
       if (row.status !== 'recording' && (row.parts || row.unsaved)) {
         line.append(button(row.unsaved ? 'Save now' : 'Save copy', 'download', () => this.vault.download(row.id)))
       }
@@ -162,6 +171,7 @@ export class Library {
       for (let i = takes.length - 1; i >= 0; i--) {
         const take = takes[i]
         files.append(node('h3','Take ' + (i + 1) + ' · ' + when(take.start)))
+        if (take.guestLeftAt) files.append(node('p','The guest left before the host finished. Their file ends earlier.'))
         const video = tracks.filter(t => t.take === take.id)
         const audio = wav.filter(t => t.take === take.id)
         if (video.length || audio.length) files.append(node('p','Start times are estimates relative to the take.'))

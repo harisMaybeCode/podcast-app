@@ -10,7 +10,8 @@ const $=id=>document.getElementById(id)
 const show=(id,yes=true)=>$(id).hidden=!yes
 const write=(id,value)=>$(id).textContent=value
 const link=new URLSearchParams(location.hash.slice(1))
-let guest=link.has('guest'),hostSession
+const recoveryPage=location.pathname==='/recover'
+let guest=recoveryPage||link.has('guest'),hostSession
 const phone=matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>1
 let instance,temporaryGuest=false
 let role=guest?'guest':'host'
@@ -19,6 +20,7 @@ let local=true,relay=false,mode='remote',room,token,stream,call,socket,connected
 let vaultReady=false,ready=false,joining=false,joined=false,requesting=false,callState='',audio,meterLoop
 let active,recordedId,started=false,starting,stopping=false,stopQueued,serverTake,countTimer,wake
 let recoveryTimer,networkTimer,lastBackup,ownName,deviceBusy=false,guestLeft=false
+let pausePending=false,finishedTake,receiptTimer,waitingForFiles=false,retryId,wakePending=false
 const rows=new Map()
 const mics=new MicControls(send)
 const phoneTest=new PhoneTest(api,note)
@@ -88,39 +90,85 @@ function change(row) {
   }
   if(row.unsaved) note(row.error)
   if(temporaryGuest && joined && !active && row.direct && row.room===room?.id) {
-    if(!pendingDirect()) unlockScreen()
     render()
   }
   library.update()
   backups()
+  syncScreen()
 }
-// The browser's own receipt only covers its track. Confirm the guest separately
-// from the host library, including after a reconnect or a reopened session.
+// A successful local recording is not a receipt for the other device.
+// Poll until the studio has checked every expected track, even if an upload
+// notification was missed while a browser was reconnecting.
 let receipts,checkingReceipts
+function finishView(take,tracks,wav) {
+  const roleTrack=who=>tracks.find(t=>t.take===take.id&&t.role===who)
+  const video=mode==='remote'?[roleTrack('host'),roleTrack('guest')]:[roleTrack('host')]
+  const complete=t=>t?.complete||t?.archived
+  const lines=video.map((t,i)=>(i?'Guest':'Host')+' · '+(!t?'Waiting for upload':
+    complete(t)?asSize(t.bytes)+(t.interrupted?' · Interrupted':' · Verified'):
+      t.parts+' parts received · '+asSize(t.bytes)))
+  let ready=video.every(complete)
+  if(take.isolated) {
+    const saved=wav.filter(t=>t.take===take.id).length
+    lines.push('Microphones · '+saved+' of 2 WAVs saved')
+    ready=ready&&saved===2
+  }
+  const interrupted=video.some(t=>t?.interrupted)
+  if(take.guestLeftAt) lines.push('The guest left early. Their file ends sooner.')
+  if(!ready) lines.push(mode==='remote'?'Keep both tabs open until uploads finish.':'Keep this tab open until the files are saved.')
+  waitingForFiles=!ready
+  show('finish')
+  $('finish').classList.toggle('verified',ready&&!interrupted)
+  write('finishStatus',!ready?'Finishing uploads…':interrupted?'Check the interrupted recording':
+    mode==='remote'?'Both recordings verified':'Recording verified')
+  write('finishDetails',lines.join('\n'))
+  render()
+}
 async function checkGuestFiles() {
-  if(guest||!joined||mode!=='remote'||!room?.hostToken) return
+  if(guest||!joined||!room?.hostToken) return
+  clearTimeout(receiptTimer)
   const source=room
   const request=checkingReceipts={}
   try {
-    const {tracks}=await api('/api/rooms/'+source.id+'/tracks',{token:source.hostToken})
-    if(room!==source||request!==checkingReceipts) return
+    const {tracks,takes,wav}=await api('/api/rooms/'+source.id+'/tracks',{token:source.hostToken})
+    if(room!==source||!joined||request!==checkingReceipts) return
     const saved=new Map()
     for(const track of tracks) {
       if(track.role==='guest'&&(track.complete||track.archived)) saved.set(track.take,track)
     }
     receipts={source,saved}
+    const take=takes.find(t=>t.id===finishedTake)
+    if(take&&!active&&!serverTake&&!stopQueued) finishView(take,tracks,wav)
   } catch {
-    if(room!==source||request!==checkingReceipts)return
-    receipts=null
+    if(room!==source||!joined||request!==checkingReceipts)return
+    if(waitingForFiles) write('finishDetails','Waiting for the server to confirm the files. Keep this tab open.')
   }
+  if(waitingForFiles) receiptTimer=setTimeout(checkGuestFiles,3000)
   backups()
+}
+function recoveryView(all) {
+  const files=all.filter(row=>row.role==='guest'&&(!guest||recoveryPage||row.room===link.get('room')))
+  const pending=files.find(r=>r.status!=='synced'||r.unsaved)
+  const file=pending||files[0]
+  show('recoveryPanel',recoveryPage||!!file&&(guest||!!pending))
+  $('recoveryPanel').classList.toggle('verified',!!file&&!pending&&!file.interrupted)
+  write('recoveryStatus',!file?'No guest recordings here':pending?'Upload pending':
+    file.interrupted?'Recovered portion uploaded':'Upload complete')
+  write('recoveryHelp',!file?'Open this link in the browser you recorded with.':
+    pending?file.uploaded+' of '+file.parts+' parts confirmed. '+(file.error||'Keep this tab visible and your screen unlocked.'):
+    file.interrupted?'The recording may end early.':'The host has your recording. You can close this tab.')
+  show('recover',!!file)
+  write('recover',pending?'Recover recordings':'View recordings')
 }
 function backups() {
   const all=[...rows.values()].sort((a,b)=>b.startedAt-a.startedAt)
   const pending=all.filter(r=>r.status!=='synced'||r.unsaved)
-  show('recover',guest&&all.some(row=>row.role==='guest'&&row.room===link.get('room')))
+  recoveryView(all)
   const scope=joined&&room?all.filter(r=>r.room===room.id && r.role===role):all
   const current=scope.find(r=>r.id===recordedId) || scope.find(r=>r.status!=='synced'||r.unsaved) || scope[0]
+  retryId=current?.id
+  show('retryUpload',!!current?.parts && current.status!=='synced' &&
+    (!!current.error||current.status!=='recording'&&current.uploaded<current.parts))
   show('count',pending.length>0)
   write('count',pending.length)
   show('files',all.length>0||!!room)
@@ -132,9 +180,10 @@ function backups() {
     return
   }
   const done=current.status==='synced'
-  const status=done?'Upload complete':current.status==='recording'?'Recording locally':'Upload pending'
+  const status=done?'Upload complete':current.unreadable?'Recovery needed':current.status==='recording'?
+    active?.pausedAt?'Paused':'Recording locally':current.uploaded===current.parts?'Verifying upload…':'Uploading…'
   write('backupTitle',current.unsaved?'Save your file now':current.interrupted?'Interrupted take':status)
-  write('backupInfo',asSize(current.bytes)+' saved · '+current.uploaded+' of '+current.parts+' parts sent')
+  write('backupInfo',asSize(current.bytes)+' · '+current.uploaded+' of '+current.parts+' parts confirmed')
   $('progress').value=current.parts?current.uploaded/current.parts*100:0
   if(temporaryGuest&&!done) {
     write('backupHelp',(current.error?current.error+' ':'')+'Keep both people in the room. If the link expires, use Recordings → Save copy here.')
@@ -159,7 +208,8 @@ function backups() {
       return
     }
   }
-  write('backupHelp',current.error || (done?'The host has a copy. Your local file stays here until you remove it.':'Keep this tab open. If interrupted, return in the same browser to resume.'))
+  write('backupHelp',current.error || (done?'The host has a copy. Your local file stays here until you remove it.':
+    'Keep this tab visible and your screen unlocked. Uploads resume in this browser.'))
 }
 async function checkCapacity() {
   if(guest||local||!joined||!room?.hostToken) return
@@ -255,7 +305,7 @@ function liveSession() {
   return call?.pc?.connectionState==='connected' ? call.session : null
 }
 function status() {
-  if(connected) send({type:'status',session:liveSession(),format:stream?$('format').textContent:'',ready:ready && (mode==='inperson'||(callState==='connected'&&(!temporaryGuest||call?.direct?.ready))),recording:started?active?.id:null})
+  if(connected) send({type:'status',session:liveSession(),format:stream?$('format').textContent:'',ready:ready && (mode==='inperson'||(callState==='connected'&&(!temporaryGuest||call?.direct?.ready))),recording:started?active?.id:null,paused:!!active?.pausedAt})
   render()
 }
 function pendingDirect() {
@@ -285,7 +335,7 @@ function render() {
   $('signOut').disabled=busy||joining||joined
   for(const id of ['remoteMode','inpersonMode']) $(id).disabled=joining
   $('closeRoom').disabled=busy
-  $('leave').disabled=guest?!!(active||stopping||deviceBusy):busy
+  $('leave').disabled=guest?!!(stopping||deviceBusy):busy
   show('enable',!hostOnly)
   show('preview',hasStream)
   show('slate',!hasStream)
@@ -293,8 +343,9 @@ function render() {
   show('frameTop',hasStream)
   show('lower',hasStream)
   show('other',!!joined && (!!peers[peer] || !!(active && liveSession())) && !peers[peer]?.stopped && mode==='remote')
-  show('localRec',started)
-  show('otherRec',!!peers[peer]?.recording)
+  const paused=!!active?.pausedAt
+  show('localRec',started&&!paused)
+  show('otherRec',!!peers[peer]?.recording&&!peers[peer]?.paused)
   $('source').classList.toggle('on',hasStream)
   phoneTest.render({enabled:joined&&!guest&&local&&mode==='remote',room,active:busy,connected})
   mics.render({enabled:isolated(),connected,waiting:requesting||detecting,stopping,active:!!(active||serverTake)})
@@ -304,39 +355,46 @@ function render() {
   const stop=!!(active||serverTake)
   show('record',!guest)
   $('record').disabled=guest||stopping||requesting||!!stopQueued||(!stop&&!canStart)
-  show('stopMine',guest&&!!active)
-  $('stopMine').disabled=stopping
+  show('pause',!guest&&started&&!stopping)
+  $('pause').disabled=guest||!started||!connected||pausePending||stopping||!!stopQueued
+  write('pause',paused?'Resume recording':'Pause recording')
   $('record').classList.toggle('stop',stop)
-  write('recordText',stopping?'Saving…':requesting?'Preparing…':stop?(started?'Stop recording':'Stop take'):'Start recording')
-  write('meStatus',hostOnly?'Stopped':started&&!ready?'Check devices':started?'Recording':!connected?'Reconnecting':ready?'Ready':'Check devices')
+  write('recordText',stopping?'Saving…':requesting?'Preparing…':stop?'Finish recording':'Start recording')
+  write('meStatus',hostOnly?'Stopped':paused?'Paused':started&&!ready?'Check devices':started?'Recording':!connected?'Reconnecting':ready?'Ready':'Check devices')
   $('meStatus').classList.toggle('ready',ready && connected)
   write('them',peers[peer]?.name||(guest?'Host':'Guest'))
   write('otherName',peers[peer]?.name||peer)
-  write('themStatus',!peers[peer]?(guestLeft?'Left':'Waiting'):peers[peer].stopped?'Stopped':peers[peer].recording?(peers[peer].ready?'Recording':'Check devices'):peers[peer].ready?'Ready':'Connecting')
+  write('themStatus',!peers[peer]?(guestLeft?'Left':'Waiting'):peers[peer].stopped?'Left':peers[peer].paused?'Paused':peers[peer].recording?(peers[peer].ready?'Recording':'Check devices'):peers[peer].ready?'Ready':'Connecting')
   $('themStatus').classList.toggle('ready',!!peers[peer]?.ready)
   show('peerFormat',mode==='remote'&&!!peers[peer]?.format)
   write('peerFormat',(guest?'Host':'Guest')+' camera · '+(peers[peer]?.format||''))
   let instruction=''
   if(!connected && active?.isolated) instruction='Studio connection lost. Use the physical mute buttons. Check your WAVs after reconnecting.'
   else if(!connected && mode==='remote' && !guest && stopQueued && !active) instruction='Stopped here. Your guest may still be recording. Keep this tab open to send the stop when you reconnect.'
-  else if(!connected) instruction=active?'Connection lost. Local recording continues. You can still stop here.':'Reconnecting to the studio…'
+  else if(!connected) instruction=paused?'Connection lost. Your recording is paused.':active?'Connection lost. Local recording continues. Keep this tab open.':'Reconnecting to the studio…'
+  else if(paused) instruction=!guest&&mode==='remote'&&!peers.guest?.paused?
+    'Paused here. Guest pause unconfirmed. They may still be recording.':
+    mode==='remote'?'Recording paused. You can still see and hear each other.':'Recording paused. Your preview stays live.'
   else if(active && !ready) instruction='Check your camera and microphone. Your recording may have a gap.'
   else if(started && !guest && mode==='remote' && (!peers.guest||peers.guest.stopped)) {
     instruction=(guestLeft?'Your guest left.':peers.guest?'Your guest stopped recording.':'Your guest disconnected.')+' Your recording continues.'
   }
+  else if(started&&!guest&&peers.guest?.paused) instruction='Waiting for your guest to resume recording.'
   else if(active) instruction=started?(phone?'Recording on this phone. Stay on this screen.':'Recording to this computer. Keep this tab open.'):active.isolated?'Vocaster is recording. Video starts after the countdown.':'Recording starts after the countdown.'
   else if(pendingDirect()) instruction='Stay in the room until your transfer finishes. Keep this screen unlocked.'
   else if(hostOnly) instruction='Your camera and microphone are off. The host can keep recording. You can leave the room.'
   else if(serverTake) instruction='An earlier take is still active. Stop it before starting a new one.'
   else if(!ready) instruction='Enable your camera and microphone to record.'
   else if(temporaryGuest&&!call?.direct?.ready) instruction='Connecting to the host for direct transfer…'
-  else if(guest) instruction='The host starts and ends each take. You can stop your own recording at any time.'
+  else if(guest) instruction='The host controls recording. Leave room turns off your camera and microphone.'
+  else if(waitingForFiles) instruction='Check the upload status before starting another take.'
   else if(mode==='remote'&&!canStart) instruction='Recording unlocks when both people are ready.'
   else if(isolated()) instruction='WAVs start during the video countdown.'
   else instruction='Ready to record. Each take saves separately.'
   write('instruction',instruction)
-  $('clock').classList.toggle('live',started)
-  write('phase',started?'Recording':active?'Starting':hostOnly?'Stopped':canStart?'Ready':'Standby')
+  $('clock').classList.toggle('live',started&&!paused)
+  $('clock').classList.toggle('paused',paused)
+  write('phase',paused?'Paused':started?'Recording':active?'Starting':hostOnly?'Stopped':canStart?'Ready':'Standby')
 }
 function toggle(kind) {
   if(!stream||active) return
@@ -473,7 +531,7 @@ function openSocket() {
   const ws=socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/signal')
   ws.onopen=()=>{
     if(socket!==ws || !joined) return ws.close()
-    send({type:'join',room:room.id,token,instance,name:ownName,session:liveSession(),recording:started?active?.id:null})
+    send({type:'join',room:room.id,token,instance,name:ownName,session:liveSession(),recording:started?active?.id:null,paused:!!active?.pausedAt})
   }
   ws.binaryType='arraybuffer'
   ws.onmessage=event=>{
@@ -484,7 +542,8 @@ function openSocket() {
   ws.onclose=({code})=>{
     if(ws!==socket || !joined) return
     connected=false
-    if(temporaryGuest) note('Connection lost. Keep this tab open. If the phone link expired, stop your recording and use Recordings → Save copy.')
+    pausePending=false
+    if(temporaryGuest) note('Connection lost. Keep this tab open. If the phone link expired, leave the room and use Recordings → Save copy.')
     if(requesting && !active) mics.close()
     requesting=false
     clearInterval(networkTimer)
@@ -511,6 +570,7 @@ function handle(msg) {
       peers={}
       if(active && msg.active?.id!==active.id) void stopTake(false)
       serverTake=msg.active
+      if(active&&msg.active?.id===active.id) applyPause(msg.active)
       if(!guest && stopQueued && serverTake?.id===stopQueued) send({type:'stop',take:stopQueued})
       else if(stopQueued) rememberStop(null)
       // Reconnect as a receiver if the host is still recording and our local
@@ -567,6 +627,7 @@ function handle(msg) {
     case 'peerReplaced': if(!guest && stream) call?.restart();break
     case 'signal': if(stream||guest) call?.receive(msg.data);break
     case 'start': void begin(msg.take);break
+    case 'pause': if(active?.id===msg.take) applyPause(msg);break
     case 'stop':
       if(stopQueued===msg.take) rememberStop(null)
       if(serverTake?.id===msg.take) serverTake=null
@@ -579,7 +640,7 @@ function handle(msg) {
       if(phoneTest.link&&msg.role==='guest') phoneTest.received(msg.take)
       void library.refresh()
       break
-    case 'nativeDone': void library.refresh();break
+    case 'nativeDone': void checkGuestFiles();void library.refresh();break
     case 'closed':
       note(temporaryGuest?'Session ended. Save any unfinished take here with Recordings → Save copy.':'Session ended. Keep this page open until all uploads finish.')
       leave(false)
@@ -592,21 +653,49 @@ function handle(msg) {
       if(active?.id===msg.take||requesting) note('Vocaster stopped. '+msg.message+' Check the saved files.')
       break
     case 'warning':note(msg.message);break
-    case 'error':if(!active)mics.close();requesting=false;note(msg.message);render();break
+    case 'error':if(!active)mics.close();requesting=pausePending=false;note(msg.message);render();break
+  }
+}
+function pauseRecording() {
+  if(guest||!started||!active||stopping||pausePending||!connected) return
+  pausePending=send({type:'pause',take:active.id,paused:!active.pausedAt})
+  render()
+}
+function applyPause({pausedAt=0,pausedMs=0}) {
+  if(!active||stopping) return
+  pausePending=false
+  try {
+    if(started||starting) vault.setPaused(!!pausedAt)
+    active.pausedAt=pausedAt
+    active.pausedMs=pausedMs
+    timer()
+    status()
+    backups()
+  } catch(e) {
+    note('This device could not change recording state. Capture is ending here. '+e.message)
+    void stopTake(true)
   }
 }
 function timer() {
   if(!active)return
-  const delta=time()-active.start
+  const delta=(active.pausedAt||time())-active.start-(active.pausedMs||0)
   show('countdown',delta<0)
   if(delta<0) write('countdown',Math.ceil(-delta/1000))
   const seconds=Math.max(0,Math.floor(delta/1000))
   write('elapsed',[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':'))
 }
-async function lockScreen() {
+function needsScreen() {
+  return !document.hidden && (!!active || [...rows.values()].some(r=>
+    r.parts && r.status!=='synced' && r.status!=='error' && (!r.direct||pendingDirect())))
+}
+async function syncScreen() {
+  if(!needsScreen()) return unlockScreen()
+  if(wakePending||wake&&!wake.released||!navigator.wakeLock) return
+  wakePending=true
   try {
-    if((active||pendingDirect()) && !wake && !document.hidden) wake=await navigator.wakeLock?.request('screen')
-  } catch {}
+    wake=await navigator.wakeLock.request('screen')
+    if(!needsScreen()) unlockScreen()
+  } catch {} finally {wakePending=false}
 }
 function unlockScreen() {
   wake?.release().catch(()=>{})
@@ -621,11 +710,15 @@ async function begin(take) {
     return stopTake(true)
   }
   note()
+  finishedTake=null
+  waitingForFiles=pausePending=false
+  clearTimeout(receiptTimer)
+  show('finish',false)
   active=serverTake=take
   if(phoneTest.link) phoneTest.started(take.id)
   if(take.isolated) mics.start(take.id)
   recordedId=null
-  void lockScreen()
+  void syncScreen()
   render()
   timer()
   countTimer=setInterval(timer,150)
@@ -634,6 +727,7 @@ async function begin(take) {
   try {
     const source=take.isolated?mics.mix.stream(stream.getVideoTracks()[0]):stream
     starting=vault.start(source,{room:room.id,role,token,direct:temporaryGuest,take:take.id,name:ownName,startedAt:time()})
+    if(take.pausedAt) vault.setPaused(true)
     const row=await starting
     recordedId=row.id
     if(!stopping) {started=true;status()}
@@ -645,6 +739,15 @@ async function stopTake(tell) {
   const id=active?.id||serverTake?.id
   if(!id) return
   stopping=true
+  pausePending=false
+  if(!guest&&(started||starting||!active)) {
+    finishedTake=id
+    waitingForFiles=true
+    show('finish')
+    $('finish').classList.remove('verified')
+    write('finishStatus','Finishing uploads…')
+    write('finishDetails','Keep this tab open while the studio checks your files.')
+  }
   if(tell) {
     if(!guest) rememberStop(id)
     if(connected) send({type:guest?'stopGuest':'stop',take:id})
@@ -664,15 +767,18 @@ async function stopTake(tell) {
     mics.close()
     active=null
     started=stopping=false
-    if(!pendingDirect()) unlockScreen()
+    void syncScreen()
     status()
+    backups()
+    void checkGuestFiles()
     void storageInfo().catch(()=>{})
   }
 }
 async function record() {
   if(guest) return
   if(active||serverTake) return stopTake(true)
-  if(!connected||requesting||detecting) return
+  if(!connected||requesting||detecting||stopping||stopQueued) return
+  if(waitingForFiles&&!confirm('Some files are still unconfirmed. Uploads will continue. Start a new take anyway?')) return
   requesting=true
   render()
   try {
@@ -699,6 +805,10 @@ async function invite() {
 async function enter(r) {
   room=r
   mode=r.mode
+  recordedId=null
+  finishedTake=guest||r.activeTake?null:r.takes?.at(-1)?.id
+  waitingForFiles=false
+  show('finish',false)
   stopQueued=null
   if(!guest && mode==='remote') {
     try {stopQueued=localStorage.getItem('gah-stop-'+r.id)} catch {}
@@ -758,6 +868,10 @@ async function join(e) {
 function leave(reset=true) {
   if(active||requesting||stopping||stopQueued||(!guest&&serverTake)) return
   clearTimeout(recoveryTimer)
+  clearTimeout(receiptTimer)
+  checkingReceipts=finishedTake=null
+  waitingForFiles=false
+  show('finish',false)
   clearInterval(networkTimer)
   joined=connected=false
   mics.reset()
@@ -767,7 +881,7 @@ function leave(reset=true) {
   call=null
   peers={}
   serverTake=null
-  unlockScreen()
+  void syncScreen()
   release()
   if(!guest) room=null
   show('room',false)
@@ -786,6 +900,7 @@ function leave(reset=true) {
 async function endRoom() {
   const warning=phoneTest.link||phoneTest.pending==='start'?
     'End this session and stop the phone link? Unfinished phone uploads will stop. Check that the phone says Upload complete first.':
+    waitingForFiles?'The server has not confirmed all recordings. End the session anyway? Keep both tabs open to finish uploading.':
     'End the session and disable the guest link? Pending uploads can still finish.'
   if(!confirm(warning)) return
   await api('/api/rooms/'+room.id+'/close',{method:'POST',token})
@@ -865,7 +980,8 @@ async function init() {
   $('enable').onclick=run(enable)
   $('invite').onclick=run(invite)
   $('record').onclick=run(record)
-  $('stopMine').onclick=run(()=>guest&&active&&stopTake(true))
+  $('pause').onclick=pauseRecording
+  $('retryUpload').onclick=run(()=>retryId&&vault.retry(retryId))
   $('rescan').onclick=run(nativeInfo)
   $('isolated').onchange=()=>{
     if(!$('isolated').checked && (mics.muted.guest||mics.muted.host)) {
@@ -875,16 +991,19 @@ async function init() {
     mics.reset()
     inputMode()
   }
-  $('leave').onclick=()=>{
+  $('leave').onclick=run(async()=>{
+    if(guest&&active) await stopTake(true)
+    if(!guest&&waitingForFiles&&!confirm('Some uploads are unconfirmed. Leave the room and keep uploading in this tab?')) return
     if(pendingDirect() && !confirm('Your recording has not finished transferring. Leaving stops the transfer. Stay here to finish, or save a copy in Recordings before leaving. Leave anyway?')) return
     if(phoneTest.link && !confirm('Leaving disconnects direct file transfer. Check that the phone says Upload complete first. Leave room?')) return
     if(phoneTest.pending==='start') return note('Wait for the phone link to finish starting before leaving.')
     const linkOpen=!!phoneTest.link
     leave()
     if(linkOpen) note('The phone link is still open. Reopen this session in Recordings to resume transfers or stop the link.')
-  }
+  })
   $('closeRoom').onclick=run(endRoom)
-  $('library').onclick=$('files').onclick=$('recover').onclick=run(()=>library.open())
+  $('library').onclick=$('files').onclick=run(()=>library.open())
+  $('recover').onclick=run(()=>guest?library.open():location.assign('/recover'))
   $('coverButton').onclick=()=>$('cover').showModal()
   $('hideCover').onclick=()=>$('cover').close()
   $('cover').onclick=e=>{if(e.target===$('cover')) $('cover').close()}
@@ -893,7 +1012,7 @@ async function init() {
   $('micToggle').onclick=()=>toggle('audio')
   for(const id of deviceIds) $(id).onchange=run(()=>stream && enable())
   navigator.mediaDevices?.addEventListener('devicechange',run(devices))
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){wake=null;void lockScreen()}})
+  document.addEventListener('visibilitychange',()=>{void syncScreen()})
   window.addEventListener('beforeunload',event=>{
     if(active||stopQueued||[...rows.values()].some(r=>r.unsaved||r.status!=='synced')) {
       event.preventDefault()
@@ -902,6 +1021,12 @@ async function init() {
   })
   $('create').disabled=true
   await vault.init()
+  if(recoveryPage) {
+    studioView(false)
+    show('guestPanel',false)
+    backups()
+    return library.open()
+  }
   instance=crypto.randomUUID()
   await storageInfo()
   if(phone) write('listeningHint','Use headphones. Keep this tab visible and your screen unlocked until the upload finishes.')

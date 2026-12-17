@@ -94,13 +94,14 @@ struct Vocaster {
     }
 }
 
-// The low two bits select muted inputs, the remaining bits count frames.
+// The low three bits select muted inputs and pause, the rest count input frames.
 // One atomic update orders each command with respect to the audio callback.
-struct Mutes: Sendable {
+struct CaptureControls: Sendable {
     let bits: Int
     var host: Bool { bits & 1 != 0 }
     var guest: Bool { bits & 2 != 0 }
-    var frame: Int { bits >> 2 }
+    var paused: Bool { bits & 4 != 0 }
+    var frame: Int { bits >> 3 }
 }
 
 // One producer on the audio thread, one consumer on the disk thread.
@@ -113,25 +114,32 @@ final class CaptureRing: @unchecked Sendable {
     private let error = Atomic<Int>(0)
     private let firstTick = Atomic<UInt64>(0)
     private let state: Atomic<Int>
-    private let changes = Mutex<[Mutes]>([])
+    private let changes = Mutex<[CaptureControls]>([])
 
-    init(_ initial: Mutes) {
+    init(_ initial: CaptureControls) {
         state = Atomic(initial.bits)
         storage.initialize(repeating: .zero, count: Self.capacity)
     }
     deinit { storage.deallocate() }
 
-    // Only the command reader and disk writer take this lock.
     func setMuted(host: Bool, muted: Bool) {
-        let bit = host ? 1 : 2
+        set(host ? 1 : 2, to: muted)
+    }
+
+    func setPaused(_ paused: Bool) {
+        set(4, to: paused)
+    }
+
+    // Only the command reader and disk writer take this lock.
+    private func set(_ bit: Int, to enabled: Bool) {
         changes.withLock { pending in
-            let value = muted ? state.bitwiseOr(bit, ordering: .acquiringAndReleasing)
-                              : state.bitwiseAnd(~bit, ordering: .acquiringAndReleasing)
-            pending.append(Mutes(bits: value.newValue))
+            let value = enabled ? state.bitwiseOr(bit, ordering: .acquiringAndReleasing)
+                                : state.bitwiseAnd(~bit, ordering: .acquiringAndReleasing)
+            pending.append(CaptureControls(bits: value.newValue))
         }
     }
 
-    func muteChanges(through end: Int) -> [Mutes] {
+    func controlChanges(through end: Int) -> [CaptureControls] {
         changes.withLock { pending in
             guard let next = pending.first, next.frame <= end else { return [] }
             let count = pending.prefix { $0.frame <= end }.count
@@ -173,8 +181,8 @@ final class CaptureRing: @unchecked Sendable {
             error.store(2, ordering: .releasing)
             return
         }
-        let claim = state.wrappingAdd(host.frames << 2, ordering: .acquiringAndReleasing)
-        let muted = Mutes(bits: claim.oldValue)
+        let claim = state.wrappingAdd(host.frames << 3, ordering: .acquiringAndReleasing)
+        let muted = CaptureControls(bits: claim.oldValue)
         for i in 0..<host.frames {
             storage[(begin + i) & (Self.capacity - 1)] =
                 SIMD2(muted.host ? 0 : host.data[i * host.stride],

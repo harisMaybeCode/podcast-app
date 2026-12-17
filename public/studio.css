@@ -110,7 +110,8 @@ progress{accent-color:var(--green);height:7px;width:100%;margin-top:11px}
 #participants>div{display:flex;align-items:center;justify-content:space-between;gap:9px;padding:7px 0}
 #participants>div>span:first-child,.fileInfo{overflow-wrap:anywhere;min-width:0}
 .badge.ready{color:var(--green);background:#1a3122;border-color:#35523d}
-#record,#stopMine{margin-top:20px}
+#record,#pause{margin-top:20px}
+#pause:not([hidden])+#record,#retryUpload{margin-top:10px}
 .recShape{width:13px;height:13px;border-radius:50%;background:#c32b22}
 #record:disabled .recShape{background:var(--muted)}
 .primary.stop{background:var(--red)}
@@ -261,4 +262,24 @@ i.x{--icon:url(/icons/x.svg)}
 @media(max-width:470px){
   .bar:has(#signOut:not([hidden])) .brand span{display:none}
   .bar:has(#signOut:not([hidden])) nav button,#signOut{font-size:14px}
+}
+#finish,#recoveryPanel{margin-top:16px;padding:14px 16px;border:1px solid #664431;border-radius:10px;background:#281e19;overflow-wrap:anywhere}
+#finish.verified,#recoveryPanel.verified{background:#15281d;border-color:#35523d}
+#finishStatus,#recoveryStatus,#clock.paused time{color:var(--accent)}
+.verified #finishStatus,.verified #recoveryStatus{color:var(--green)}
+#room #finishDetails,#recoveryHelp{white-space:pre-line;font-size:15px;margin-top:6px;line-height:1.45}
+#localFiles .fileInfo{flex-basis:100%}
+#localFiles .fileInfo small{margin-top:4px;line-height:1.4}
+#localFiles .fileInfo .problem{color:#ffbf90}
+#localFiles .file .text{min-height:44px}
+#drawer progress{display:block}
+@media(max-width:600px){
+  #drawer .fileInfo{flex-basis:100%}
+  #drawer .file{gap:4px 20px}
+  #drawer{padding:18px;width:92vw;max-height:88svh}
+  #drawer h3{margin-top:17px}
+  #drawer .fileInfo small{font-size:15px}
+  #drawer .text{font-size:16px}
+  #drawer #dismiss{width:44px;height:44px}
+  .grid:has(#room:not([hidden])) aside:has(#finish:not([hidden])) .backup{order:-1}
 }

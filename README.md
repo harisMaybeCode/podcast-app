@@ -35,8 +35,8 @@ Use the [self-hosted package](deploy/README.md) for a public HTTPS guest link. I
 
 1. In Chrome, choose **Are you the host? Sign in**. Enter your name and password. Inside the studio, choose **Remote** or **In person**. The session title is optional. You can also use **Edit session title** in the room.
 2. For a remote interview, give your guest the main studio address. They enter their name and click **Join as guest**. Choose **Let in** next to their name. You can also choose **Open room** and then **Copy guest link**. Anyone with that private invitation can join directly. End the session to revoke it. Pending transfers can still finish.
-3. Both people allow camera and microphone access. The call uses a reduced video stream. Each browser saves its own original. Confirm both recording indicators and clap once after the countdown as a sync reference. Only the host can end the take for both people. Guests can choose **Stop my recording** to turn off their own camera and mic while the host continues.
-4. Leave both browser tabs open until each upload completes. **Host video saved** confirms only the host track. Wait for **Upload complete** with both file sizes, then check **Recordings** for a Download button on each video. **Recordings** groups separate WebM files by take. Start offsets are estimates for editing. There is no automatic timeline assembly or drift correction.
+3. Both people allow camera and microphone access. The call uses a reduced video stream. Each browser saves its own original. Confirm both recording indicators and clap once after the countdown as a sync reference. Only the host can start, pause, resume or finish the take. **Pause recording** keeps the live call connected. Wait for both indicators to show **Paused**. Guests can always use **Leave room** to switch off their camera and microphone. The hosted upload continues in the open tab.
+4. Click **Finish recording**, then keep both tabs open until the host sees **Both recordings verified**. The server checks the uploaded pieces and file sizes. If the guest left early, their video ends sooner. Check each video and audio track using **Recordings**. **Recordings** groups separate WebM files by take. Start offsets are estimates for editing. There is no automatic timeline assembly or drift correction.
 
 ### Phone guests and 4K
 
@@ -46,9 +46,11 @@ Select **4K · 2160p** to request 3840 × 2160 explicitly. Check the preview and
 
 ### Recover a take
 
+For a previous hosted guest upload, open `/recover` on the same studio site in the same browser profile. Recovery starts without a camera or microphone request. **Retry** restarts a stalled transfer. An unreadable piece is reported by number and the app still sends other readable pieces in their original positions. A recording with gaps stays incomplete. If the browser no longer has the missing data, retries cannot recreate it.
+
 For a hosted room, if the live connection drops, **keep recording locally**. The browser retries interrupted uploads. If the tab closed, reopen the exact same site in the same browser profile. Guests can use the original invite link. Background retries start when the app opens, even if the room has ended. Use **Recordings → Save copy** for a local export. Never clear browser data, use private browsing or switch devices during recovery.
 
-Remote takes survive a studio process restart when the room files and key remain intact. Keep both tabs open. If the live call still works you can keep talking. If you stop as host while disconnected, your own recording ends immediately. The guest may keep recording until the host tab reconnects and delivers the stop. Ask the guest to use **Stop my recording** if needed. If both tabs were closed during a take, rejoin as host and choose **Stop take** to clear it before starting a new one. Rejoining never starts a fresh recording automatically.
+Remote takes survive a studio process restart when the room files and key remain intact. Keep both tabs open. If the live call still works you can keep talking. If you stop as host while disconnected, your own recording ends immediately. The guest may keep recording until the host tab reconnects and delivers the stop. The guest can choose **Leave room** at any time. If both tabs were closed during a take, rejoin as host and choose **Finish recording** to clear it before starting a new one. Rejoining never starts a fresh recording automatically.
 
 The deployment uses a single server to admit guests, start a take and relay calls on restrictive networks. See the [server guide](deploy/README.md) for backups, downloads and recovery.
 
@@ -72,6 +74,7 @@ npm ci
 npm test
 npm run test:mac
 npm run test:vault
+npm run test:recover
 npm run test:mix
 npm run test:mutes
 npm run test:4k

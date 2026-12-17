@@ -33,7 +33,7 @@ export class Vocaster {
     const proc = spawn(binary, args, {stdio:['pipe','pipe','inherit','pipe']})
     proc.stdio[3].on('data',feed)
     proc.stdio[3].on('error',()=>notify({type:'mixError',take,message:'The video audio feed failed. Check your WAV files.'}))
-    this.session = {room,take,proc}
+    const session = this.session = {room,take,proc,canPause:false}
     proc.stdin.on('error',()=>{})
     return new Promise((resolve,reject) => {
       let started=false, stopped=false
@@ -50,8 +50,12 @@ export class Vocaster {
           const event = JSON.parse(line)
           if (event.event === 'started') {
             clearTimeout(limit)
+            session.canPause=event.canPause===true
             started=true
             resolve(event.startedAt)
+          }
+          if (event.event === 'pause') {
+            notify({type:'nativePause',take,paused:event.paused,frame:event.frame})
           }
           if (event.event === 'levels' || event.event === 'mutes') {
             notify({type:event.event,take,host:event.host,guest:event.guest,
@@ -75,6 +79,14 @@ export class Vocaster {
     if (!s || s.room!==room || s.take!==take || !s.proc.stdin.writable ||
         !['host','guest'].includes(speaker) || typeof muted!=='boolean') return false
     s.proc.stdin.write(speaker+(muted?' off':' on')+'\n')
+    return true
+  }
+  pause(room,take,paused) {
+    const s = this.session
+    // Older helpers ignore unknown commands and would keep recording to disk.
+    if (!s?.canPause || s.room!==room || s.take!==take || !s.proc.stdin.writable ||
+        typeof paused!=='boolean') return false
+    s.proc.stdin.write(paused?'pause\n':'resume\n')
     return true
   }
   stop(room) {

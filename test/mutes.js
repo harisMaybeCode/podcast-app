@@ -72,6 +72,7 @@ async function setup() {
 
 async function take() {
   const phases=[]
+  let pausedMs=0
   async function segment(host,guest,button) {
     if(button) await page.click('#mute'+button)
     await page.waitForFunction(([h,g])=>['Host','Guest'].every((name,i)=>
@@ -79,7 +80,7 @@ async function take() {
     const start=Date.now()
     await wait(host&&guest?1600:1250)
     assert.equal(await page.innerText('#phase'),'Recording')
-    phases.push({host,guest,center:(start+Date.now())/2})
+    phases.push({host,guest,center:(start+Date.now())/2-pausedMs})
     if(phases.length===2 && process.env.MUTE_SCREENSHOT) {
       await page.screenshot({path:process.env.MUTE_SCREENSHOT,fullPage:true})
     }
@@ -88,12 +89,25 @@ async function take() {
   await page.waitForFunction(()=>document.querySelector('#phase').innerText==='Recording')
   await segment(false,false)
   await segment(true,false,'Host')
+  const pauseStart=Date.now()
+  await page.click('#pause')
+  await page.waitForFunction(()=>document.querySelector('#phase').innerText==='Paused')
+  const frozen=await page.innerText('#elapsed')
+  await wait(1650)
+  assert.equal(await page.innerText('#elapsed'),frozen)
+  await page.click('#pause')
+  await page.waitForFunction(()=>document.querySelector('#phase').innerText==='Recording')
+  pausedMs=Date.now()-pauseStart
   await segment(false,false,'Host')
   await segment(false,true,'Guest')
   await segment(true,true,'Host')
   await segment(true,false,'Guest')
   await segment(false,false,'Host')
+  await page.click('#pause')
+  await page.waitForFunction(()=>document.querySelector('#phase').innerText==='Paused')
+  await wait(900)
   await page.click('#record')
+  await page.waitForFunction(()=>document.querySelector('#finishStatus').innerText==='Recording verified')
   await page.waitForFunction(()=>document.querySelector('#backupTitle').innerText==='Upload complete')
   return phases
 }

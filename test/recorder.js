@@ -8,11 +8,13 @@ import {once} from 'node:events'
 import {chromium} from 'playwright-core'
 
 const source = await readFile(new URL('../public/recorder.js', import.meta.url))
+const reader = await readFile(new URL('../public/part-bytes.js', import.meta.url))
 const parts = new Map(), finished = new Map()
 const browserErrors = []
 let offline = true, simulateLostPart = true, retryCount = 0, missingAck
 const server = createServer(async (req, res) => {
   if (req.url === '/recorder.js') return res.writeHead(200, {'Content-Type': 'text/javascript'}).end(source)
+  if (req.url === '/part-bytes.js') return res.writeHead(200, {'Content-Type': 'text/javascript'}).end(reader)
   if (req.url === '/') return res.writeHead(200, {'Content-Type': 'text/html'}).end('<title>Test</title>')
   const match = req.url.match(/^\/api\/rooms\/demo\/tracks\/([\w-]+)\/(?:parts\/(\d+)|finish)$/)
   if (!match) return res.writeHead(404).end()
@@ -200,6 +202,16 @@ try {
   await d.waitForFunction(id => rows[id]?.status === 'synced', third)
   assert.equal(parts.get(third).get(0).length, 4 * 1024 * 1024)
   assert.equal(parts.get(third).get(1).length, 432)
+  assert(await d.evaluate(async id => {
+    window.stored = async (store, key) => {
+      const req = (await vault.database()).transaction(store).objectStore(store).get(key)
+      return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+      })
+    }
+    return (await stored('parts', [id, 0])) instanceof ArrayBuffer
+  }, third))
   console.log('Passed oversized event split and hash verification.')
   const [phoneCopy] = await Promise.all([
     d.waitForEvent('download'),
@@ -246,6 +258,156 @@ try {
   probe(finished.get(unconfirmed).file)
   console.log('Passed HTML 200 and negative JSON acknowledgement retries without premature deletion or completion.')
 
+  const paused = await d.evaluate(async () => {
+    const pending = begin()
+    vault.setPaused(true)
+    const id = await pending
+    window.originalRecorder = vault.session.recorder
+    if (originalRecorder.state !== 'paused') throw Error('Missed a pause issued during startup')
+    vault.setPaused(false)
+    vault.setPaused(false)
+    return id
+  })
+  await d.waitForFunction(id => rows[id]?.parts >= 1, paused)
+  assert.equal(await d.evaluate(() => {
+    vault.setPaused(true)
+    vault.setPaused(true)
+    return originalRecorder.state
+  }), 'paused')
+  await d.waitForTimeout(300)
+  await d.evaluate(() => vault.setPaused(false))
+  await d.waitForFunction(id => rows[id]?.parts >= 2, paused)
+  assert(await d.evaluate(() => vault.session.recorder === originalRecorder && originalRecorder.state === 'recording'))
+  await d.evaluate(() => {vault.setPaused(true); return vault.stop()})
+  await d.waitForFunction(id => rows[id]?.status === 'synced', paused)
+  await assert.rejects(d.evaluate(() => vault.setPaused(false)), /No active recording/)
+  assert.equal(finished.get(paused).meta.interrupted, false)
+  probe(finished.get(paused).file)
+  console.log('Passed pause during startup, repeated pause/resume and stopping paused with a single decodable file.')
+
+  // Legacy Safari-shaped track: 34 IDB Blobs, with a full 4 MiB slice at
+  // index 9. Simulate a stuck request for the next part even after abort.
+  await d.bringToFront()
+  const stalled = await d.evaluate(async () => {
+    window.seedLegacy = async (bad = []) => {
+      const id = crypto.randomUUID()
+      await vault.change(id, (_, parts) => {
+        let bytes = 0
+        for (let i=0; i<34; i++) {
+          const value = new Uint8Array(i === 9 || i === 10 ? 4194304 : 32).fill(i)
+          bytes += value.byteLength
+          parts.add(bad.includes(i) ? new Blob() : new Blob([value]), [id, i])
+        }
+        return {id, room:'demo', role:'guest', take:crypto.randomUUID(), name:'Test',
+          token:'test-token', startedAt:Date.now(), mime:'video/webm', bytes,
+          parts:34, uploaded:0, status:'pending', interrupted:false}
+      })
+      return id
+    }
+    const id = await seedLegacy()
+    window.realFetch = window.fetch
+    window.signals = []
+    window.blobUploads = 0
+    window.fetch = (url, opts) => {
+      if (opts?.method === 'PUT' && !(opts.body instanceof ArrayBuffer)) blobUploads++
+      if (url.endsWith('/' + id + '/parts/10')) {
+        signals.push(opts.signal)
+        if (signals.length < 4) return new Promise(() => {})
+      }
+      return realFetch(url, opts)
+    }
+    await vault.retry(id)
+    return id
+  })
+  await d.waitForFunction(() => signals.length === 1)
+  assert.equal(await d.evaluate(id => rows[id].uploaded, stalled), 10)
+  assert.equal(parts.get(stalled).get(9).length, 4194304)
+  await d.evaluate(id => vault.retry(id), stalled)
+  await d.waitForFunction(() => signals.length === 2, null, {timeout: 3000})
+  await d.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await d.waitForFunction(() => signals.length === 3, null, {timeout: 3000})
+  await d.evaluate(() => window.dispatchEvent(new Event('online')))
+  await d.waitForFunction(id => rows[id]?.status === 'synced', stalled)
+  assert.deepEqual(await d.evaluate(() => {
+    window.fetch = realFetch
+    return [blobUploads, signals.map(signal => signal.aborted)]
+  }), [0,[true,true,true,false]])
+  assert.equal(finished.get(stalled).file.length, 2 * 4194304 + 32 * 32)
+  console.log('Passed hosted ArrayBuffer upload from legacy Blobs and immediate manual, foreground and online recovery at 10/34.')
+
+  const sparse = await d.evaluate(async () => {
+    const id = await seedLegacy([10,17])
+    await vault.retry(id)
+    return id
+  })
+  await d.waitForFunction(id => rows[id]?.status === 'error', sparse)
+  const gap = await d.evaluate(async id => {
+    const raw = await stored('tracks', id)
+    const {uploaded, recovered, unreadable, error} = rows[id]
+    return {cursor:raw.uploaded, uploaded, recovered, unreadable, error, stored:(await stored('parts',[id,10])).size}
+  }, sparse)
+  assert.match(gap.error, /part 11/)
+  assert.deepEqual({...gap,error:undefined}, {cursor:10, uploaded:32, recovered:22, unreadable:2, stored:0, error:undefined})
+  assert.equal(finished.has(sparse), false)
+  assert.equal(parts.get(sparse).size, 32)
+  assert.equal(parts.get(sparse).get(33)[0], 33)
+  assert.equal(parts.get(sparse).has(10), false)
+  await assert.rejects(d.evaluate(id => vault.download(id), sparse), /local part 11/)
+  await assert.rejects(d.evaluate(id => vault.remove(id), sparse), /complete server copy/)
+  const before = retryCount
+  await d.evaluate(async id => {
+    // The local files become readable again. Leave the persisted progress intact.
+    await vault.change(id, (row, parts) => {
+      parts.put(new Blob([new Uint8Array(4194304).fill(10)]), [id,10])
+      parts.put(new Blob([new Uint8Array(32).fill(17)]), [id,17])
+      return row
+    })
+    await vault.retry(id)
+  }, sparse)
+  await d.waitForFunction(id => rows[id]?.status === 'synced', sparse)
+  assert.equal(retryCount, before)
+  assert.deepEqual(finished.get(sparse).file, finished.get(stalled).file)
+  assert.equal(await d.evaluate(id => rows[id].unreadable, sparse), 0)
+  console.log('Passed recovery of every later part after two unreadable Blobs, no premature finish, and retry of only the missing indices.')
+
+  const conflict = await d.evaluate(async () => {
+    const id = await seedLegacy()
+    window.conflicts = 0
+    window.fetch = (url, opts) => {
+      if (url.endsWith('/' + id + '/parts/0')) {
+        conflicts++
+        return Promise.resolve(Response.json({error:'Conflict'}, {status:409}))
+      }
+      return realFetch(url,opts)
+    }
+    await vault.retry(id)
+    return id
+  })
+  await d.waitForFunction(id => rows[id]?.status === 'error', conflict)
+  assert.match(await d.evaluate(id => rows[id].error, conflict), /Part 1.*HTTP 409/)
+  await d.evaluate(() => window.dispatchEvent(new Event('online')))
+  await d.waitForTimeout(1200)
+  assert.equal(await d.evaluate(() => conflicts), 1)
+  await d.evaluate(async id => {
+    window.fetch = (url, opts) => {
+      if (!window.waiting && url.endsWith('/' + id + '/parts/0')) {
+        window.waiting = opts.signal
+        return new Promise(() => {})
+      }
+      return realFetch(url,opts)
+    }
+    await vault.retry(id)
+  }, conflict)
+  await d.waitForFunction(() => window.waiting !== undefined)
+  const other = await openVault()
+  await other.evaluate(id => vault.retry(id), conflict)
+  await Promise.all([other,d].map(p => p.waitForFunction(id => rows[id]?.status === 'synced', conflict)))
+  assert(await d.evaluate(() => {window.fetch = realFetch; return waiting.aborted}))
+  assert.equal(retryCount, before)
+  assert.deepEqual(finished.get(conflict).file, finished.get(stalled).file)
+  await other.close()
+  console.log('Passed terminal conflict stop and cross-tab retry of a stuck worker without duplicate uploads.')
+
   const fifth = await d.evaluate(() => begin())
   await d.waitForFunction(id => rows[id]?.parts >= 1, fifth)
   await d.evaluate(() => {
@@ -261,7 +423,7 @@ try {
   const emergencySize = await d.evaluate(async id => {
     let bytes = 0
     window.showSaveFilePicker = async () => ({
-      createWritable: async () => ({write: part => { bytes += part.size }, close: () => {}})
+      createWritable: async () => ({write: part => { bytes += part.byteLength }, close: () => {}})
     })
     await vault.download(id)
     return bytes

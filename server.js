@@ -134,7 +134,7 @@ async function route(req,res,scope) {
   const path=new URL(req.url,origin).pathname
   const get=req.method==='GET'
   const post=req.method==='POST'
-  const asset=path==='/'?(scope?'/phone-index.html':'/index.html'):path
+  const asset=path==='/'?(scope?'/phone-index.html':'/index.html'):path==='/recover'&&!scope?'/index.html':path
   if(get && assets.has(asset)) {
     const gzip=compressed.has(asset) && /(?:^|,\s*)gzip(?:,|$)/.test(req.headers['accept-encoding']||'')
     if(gzip) res.setHeader('Content-Encoding','gzip')
@@ -279,7 +279,7 @@ function studioServer(scope=null) {
   res.setHeader('X-Content-Type-Options','nosniff')
   res.setHeader('Referrer-Policy','no-referrer')
   res.setHeader('Permissions-Policy','camera=(self), microphone=(self), geolocation=()')
-  res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; connect-src 'self' "+address.replace(/^http/,'ws')+"; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'")
+  res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; connect-src 'self' blob: "+address.replace(/^http/,'ws')+"; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'")
   route(req,res,scope).catch(err=>{
     if(res.headersSent) return res.destroy()
     if(!err.status) console.error(err.message)
@@ -378,10 +378,11 @@ function stop(id,reason) {
   const c=channels.get(id)
   if (!c?.active) return
   const take=c.active.id
+  c.active.end=Date.now()
   c.active=null
   native.stop(id)
   const r=rooms.get(id)
-  if(r.activeTake===take) {
+  if(r.activeTake===take || r.mode==='inperson') {
     delete r.activeTake
     // Always deliver a host stop, even if a disk error prevents saving it.
     try { save(r) } catch (e) {
@@ -391,10 +392,29 @@ function stop(id,reason) {
   }
   broadcast(id,{type:'stop',take,reason})
 }
+function setPaused(r,c,msg) {
+  const take=c.active
+  if(!take || take.id!==msg.take || typeof msg.paused!=='boolean' || Date.now()<take.start) return
+  const reply=()=>broadcast(r.id,{type:'pause',take:take.id,pausedAt:take.pausedAt||0,pausedMs:take.pausedMs||0})
+  if(!!take.pausedAt===msg.paused) return reply()
+  if(take.isolated && !native.pause(r.id,take.id,msg.paused)) {
+    return send(c.clients.host,{type:'error',message:'Vocaster could not change pause state. Finish this take and reopen the Mac studio.'})
+  }
+  const now=Date.now()
+  if(msg.paused) take.pausedAt=now
+  else {
+    take.pausedMs=(take.pausedMs||0)+now-take.pausedAt
+    delete take.pausedAt
+  }
+  try { save(r) } catch {
+    broadcast(r.id,{type:'warning',message:'The server could not save the pause state. Check both recording indicators.'})
+  }
+  reply()
+}
 function presence(id) {
   const {clients,guestLeft}=channels.get(id)
   broadcast(id,{type:'presence',guestLeft,peers:Object.fromEntries(Object.entries(clients).map(([role,ws])=>
-    [role,{name:ws.displayName,ready:ws.ready,recording:ws.recording,stopped:ws.stopped,format:ws.format,session:ws.session}]))})
+    [role,{name:ws.displayName,ready:ws.ready,recording:ws.recording,paused:ws.paused,stopped:ws.stopped,format:ws.format,session:ws.session}]))})
 }
 async function start(r,c,ws,request) {
   const error=message=>send(ws,{type:'error',message})
@@ -493,8 +513,10 @@ wss.on('connection',ws=>{
         ws.format=typeof msg.format==='string'?msg.format.slice(0,48):''
         ws.ready=msg.ready===true
         ws.recording=!!c.active && msg.recording===c.active.id
+        ws.paused=ws.recording && msg.paused===true
         return presence(id)
       case 'start': if(role==='host') void start(r,c,ws,msg); break
+      case 'pause': if(role==='host') setPaused(r,c,msg); break
       case 'mute':
         if (role==='host' && c.active?.isolated && c.active.id===msg.take &&
             !native.mute(id,msg.take,msg.speaker,msg.muted))
@@ -503,6 +525,10 @@ wss.on('connection',ws=>{
       case 'stopGuest':
         // The guest can withdraw from capture but stay connected for uploads.
         if(role==='guest' && c.active && msg.take===c.active.id) {
+          if(!c.active.guestLeftAt) {
+            c.active.guestLeftAt=Date.now()
+            try { save(r) } catch { send(other,{type:'warning',message:'Guest capture ended early.'}) }
+          }
           ws.stopped=true
           ws.ready=ws.recording=false
           ws.format=''

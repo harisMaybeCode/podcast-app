@@ -20,6 +20,14 @@ async function person(mobile=false) {
   const viewport=mobile?{width:390,height:844}:{width:1440,height:960}
   const phone=mobile?{...devices['Pixel 7'],screen:viewport,deviceScaleFactor:2,isMobile:true,hasTouch:true}:{}
   const page=await browser.newPage({...phone,viewport,acceptDownloads:true})
+  await page.addInitScript(()=>{
+    // Observe the actual encoder state separately from the visible clock.
+    const start=MediaRecorder.prototype.start
+    MediaRecorder.prototype.start=function(...args) {
+      window.testRecorder=this
+      return start.apply(this,args)
+    }
+  })
   page.setDefaultTimeout(14000)
   page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
   page.on('console',e=>{if(e.type()==='error'&&!/Failed to load resource/.test(e.text()))console.error('Chrome',e.text())})
@@ -29,7 +37,7 @@ async function phoneLayout(page,phase) {
   const layout=await page.evaluate(()=>({
     width:innerWidth,height:innerHeight,maxWidth:Math.max(document.documentElement.scrollWidth,document.body.scrollWidth),
     touch:navigator.maxTouchPoints>0,mobile:/Android.*Chrome.*Mobile/.test(navigator.userAgent),
-    clipped:['welcome','guestName','guestConsent','joinGuest','preview','remote','room','participants','record','stopMine'].filter(id=>{
+    clipped:['welcome','guestName','guestConsent','joinGuest','preview','remote','room','participants','record','pause','leave'].filter(id=>{
       const {left,right}=document.getElementById(id).getBoundingClientRect()
       return left<-.5||right>innerWidth+.5
     })
@@ -55,34 +63,42 @@ async function liveMedia(page,selector) {
         t.kind===kind && t.readyState==='live' && !t.muted && t.enabled))
   },selector)
 }
-async function recording(p) {await p.waitForFunction(()=>document.querySelector('#phase').innerText==='Recording')}
-async function synced(p) {
-  await p.waitForFunction(()=>['Upload complete','Host video saved'].includes(document.querySelector('#backupTitle').innerText))
+async function captureState(page,phase) {
+  await page.waitForFunction(expected=>document.querySelector('#phase').innerText===expected &&
+    window.testRecorder?.state===expected.toLowerCase(),phase)
 }
-async function assertHostOnlyStop(host,guest,take) {
+async function recording(page) {await captureState(page,'Recording')}
+async function synced(p) {
+  await p.waitForFunction(()=>document.querySelector('#backupTitle').innerText==='Upload complete')
+}
+async function verified(host) {
+  await synced(host)
+  await host.waitForFunction(()=>document.querySelector('#finishStatus').innerText.includes('Both recordings verified'))
+}
+async function assertHostOnlyControls(host,guest,take,paused) {
   // Use the real joined guest socket and the actual live take id. A clock
-  // response on this ordered socket confirms the server processed both messages.
-  const stopped=await guest.evaluate(take=>new Promise((resolve,reject)=>{
+  // response on this ordered socket confirms the server handled both requests.
+  const changes=await guest.evaluate(({take,paused})=>new Promise((resolve,reject)=>{
     const socket=window.testSocket
     const at=Date.now()
-    let sawStop=false
+    const seen=[]
     const timeout=setTimeout(()=>reject(Error('Missing studio clock response.')),4000)
     function receive(event) {
       const msg=JSON.parse(event.data)
-      if(msg.type==='stop'&&msg.take===take) sawStop=true
+      if(['pause','stop'].includes(msg.type)&&msg.take===take) seen.push(msg.type)
       if(msg.type==='clock'&&msg.at===at) {
         clearTimeout(timeout)
         socket.removeEventListener('message',receive)
-        resolve(sawStop)
+        resolve(seen)
       }
     }
     socket.addEventListener('message',receive)
+    socket.send(JSON.stringify({type:'pause',take,paused:!paused}))
     socket.send(JSON.stringify({type:'stop',take}))
     socket.send(JSON.stringify({type:'clock',at}))
-  }),take)
-  assert.equal(stopped,false,'The guest stopped the entire take through signaling.')
-  for(const page of [host,guest]) assert.equal(await page.innerText('#phase'),'Recording')
-  console.log('The server ignored a global stop sent by the joined guest.')
+  }),{take,paused})
+  assert.deepEqual(changes,[],'The guest changed the entire take through signaling.')
+  for(const page of [host,guest]) await captureState(page,paused?'Paused':'Recording')
 }
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 let host,guest
@@ -225,14 +241,14 @@ try {
   await guest.route('**/api/rooms/*/tracks/**',r=>offline?r.abort('internetdisconnected'):r.continue())
   await sleep(3400)
   assert.equal(await guest.innerText('#phase'),'Recording')
+  const hostSaved=host.waitForResponse(r=>r.ok()&&r.url().endsWith('/finish'))
   await host.click('#record')
-  await synced(host)
-  await guest.waitForFunction(()=>document.querySelector('#backupTitle').innerText==='Upload pending')
-  assert.equal(await host.innerText('#backupTitle'),'Host video saved','Guest upload is still pending.')
+  await hostSaved
+  await guest.waitForSelector('#retryUpload:visible')
+  assert.doesNotMatch(await host.innerText('#finishStatus'),/Both recordings verified/,'Guest upload is still pending.')
   offline=false
   await guest.evaluate(()=>window.dispatchEvent(new Event('online')))
-  await synced(guest)
-  await host.waitForFunction(()=>document.querySelector('#backupTitle').innerText==='Upload complete')
+  await Promise.all([synced(guest),verified(host)])
   console.log('Interrupted upload resumed.')
   const base=origin+'/api/rooms/'+created.id
   const get=(token,path='/tracks')=>fetch(base+path,{headers:{Authorization:'Bearer '+token}})
@@ -281,7 +297,7 @@ try {
   assert.equal(await guest.innerText('#phase'),'Recording')
   await boot()
   await guest.waitForFunction(()=>document.querySelector('#localRec').hidden)
-  await Promise.all([host,guest].map(synced))
+  await Promise.all([verified(host),synced(guest)])
   await host.waitForFunction(()=>!document.querySelector('#record').disabled &&
     document.querySelector('#recordText').innerText==='Start recording')
   const afterStop=await snapshot()
@@ -304,44 +320,54 @@ try {
   const {takes}=await snapshot()
   assert.equal(takes.length,3)
   const take=takes[2].id
-  await assertHostOnlyStop(host,guest,take)
-  assert(await guest.isHidden('#record'),'The guest should never see the host recording control.')
-  assert.equal((await guest.innerText('#stopMine')).trim(),'Stop my recording')
+  assert(await guest.isHidden('#record')&&await guest.isHidden('#pause'))
+  assert.equal(await guest.locator('#stopMine').count(),0)
+  assert.equal((await host.innerText('#record')).trim(),'Finish recording')
+  assert.equal((await host.innerText('#pause')).trim(),'Pause recording')
+  await assertHostOnlyControls(host,guest,take,false)
+  await host.click('#pause')
+  await Promise.all([host,guest].map(page=>captureState(page,'Paused')))
+  assert.equal((await host.innerText('#pause')).trim(),'Resume recording')
+  await assertHostOnlyControls(host,guest,take,true)
+  await Promise.all([host,guest].map(page=>liveMedia(page,'#remote')))
+  await phoneLayout(guest,'Mobile guest paused')
+  await host.click('#pause')
+  await Promise.all([host,guest].map(recording))
+  assert.equal((await host.innerText('#pause')).trim(),'Pause recording')
+  console.log('Only the host could pause, resume or finish. Both encoders paused while the call stayed live.')
 
-  // Pause only the guest's uploads. Stopping local capture must preserve the
-  // unfinished file and let it finish transferring while the host records.
+  // Leaving must release the guest's devices and preserve the unfinished
+  // upload, without stopping the host's encoder or requiring another click.
   await guest.evaluate(()=>{window.guestInputs=document.getElementById('preview').srcObject.getTracks()})
   offline=true
-  await guest.tap('#stopMine')
-  await guest.waitForFunction(()=>document.querySelector('#localRec').hidden &&
-    document.querySelector('#backupTitle').innerText==='Upload pending')
-  assert.equal(await guest.innerText('#phase'),'Stopped')
-  assert(await guest.evaluate(()=>window.guestInputs.length===2&&window.guestInputs.every(t=>t.readyState==='ended')),
-    'Guest camera or microphone remained active after stopping.')
-  await host.waitForFunction(()=>document.querySelector('#themStatus').innerText==='Stopped')
-  assert.equal(await host.innerText('#phase'),'Recording')
-  offline=false
-  await guest.evaluate(()=>window.dispatchEvent(new Event('online')))
-  await synced(guest)
-  const during=(await snapshot()).tracks.filter(t=>t.take===take)
-  const guestFile=during.find(t=>t.role==='guest')
-  const hostFile=during.find(t=>t.role==='host')
-  assert(guestFile?.complete&&guestFile.parts>1&&guestFile.bytes>0,'Local guest stop lost the guest file.')
-  assert(hostFile&&hostFile.parts>0&&!hostFile.complete,'The host should still be recording.')
+  await sleep(1400)
   await guest.tap('#leave')
   await guestWelcome(guest)
   await phoneLayout(guest,'Mobile guest after leaving')
+  assert(await guest.evaluate(()=>window.guestInputs.length===2&&window.guestInputs.every(t=>t.readyState==='ended')),
+    'Guest camera or microphone remained active after leaving.')
+  assert.equal(await guest.evaluate(()=>window.testRecorder.state),'inactive')
   await host.waitForFunction(()=>document.querySelector('#themStatus').innerText==='Left')
+  await recording(host)
+  const guestSaved=guest.waitForResponse(r=>r.ok()&&r.url().endsWith('/finish'))
+  offline=false
+  await guest.evaluate(()=>window.dispatchEvent(new Event('online')))
+  await guestSaved
+  const during=(await snapshot()).tracks.filter(t=>t.take===take)
+  const guestFile=during.find(t=>t.role==='guest')
+  const hostFile=during.find(t=>t.role==='host')
+  assert(guestFile?.complete&&guestFile.parts>1&&guestFile.bytes>0,'Leaving lost the guest file.')
+  assert(hostFile&&hostFile.parts>0&&!hostFile.complete,'The host should still be recording.')
   const nextPart=base+'/tracks/'+hostFile.id+'/parts/'
   await host.waitForResponse(r=>r.ok()&&r.url().startsWith(nextPart)&&Number(r.url().slice(nextPart.length))>=hostFile.parts)
   assert.equal(await host.innerText('#phase'),'Recording')
   await host.click('#record')
-  await synced(host)
+  await verified(host)
   const ended=(await snapshot()).tracks.filter(t=>t.take===take)
   assert.equal(ended.length,2)
   assert(ended.some(t=>t.id===hostFile.id&&t.complete&&t.parts>hostFile.parts),'Missing continued host recording.')
   assert.deepEqual(ended.find(t=>t.id===guestFile.id),guestFile,'Host stop changed the finished guest track.')
-  console.log('Guest stopped local capture, resumed upload and left. Host kept recording until host stop.')
+  console.log('Guest left and the upload resumed from the welcome screen. The host kept recording.')
   host.once('dialog',d=>d.accept())
   await host.click('#closeRoom')
   await host.waitForSelector('#setup:visible')
