@@ -1,8 +1,10 @@
 import {Vault,encodingRates,checkRecorder} from './recorder.js'
+import {deviceUploads,studioUploads} from './upload-progress.js'
 import {PhoneTest} from './phone.js'
 import {Call} from './call.js'
 import {DirectTransfer} from './direct.js'
 import {MicControls} from './mics.js'
+import {AudioOutputs} from './outputs.js'
 import {Library} from './library.js'
 import {welcome} from './welcome.js'
 
@@ -25,6 +27,7 @@ let recoveryTimer,networkTimer,lastBackup,ownName,deviceBusy=false,guestLeft=fal
 let pausePending=false,finishedTake,receiptTimer,waitingForFiles=false,retryId,wakePending=false
 const rows=new Map()
 const mics=new MicControls(send)
+const outputs=new AudioOutputs($('remote'),$('audioOutput'),$('outputHint'))
 const phoneTest=new PhoneTest(api,note)
 let detecting=false
 const isolated=()=>joined && mode==='inperson' && local && $('isolated').checked
@@ -97,6 +100,7 @@ async function initialRequest(path,options) {
   }
 }
 function change(row) {
+  deviceUploads.local(row)
   if(row.deleted) rows.delete(row.id)
   else rows.set(row.id,row)
   if(row.id===recordedId && row.interrupted && row.status!=='recording' && active && !stopping) {
@@ -119,9 +123,34 @@ function finishView(take,tracks,wav) {
   const roleTrack=who=>tracks.find(t=>t.take===take.id&&t.role===who)
   const video=mode==='remote'?[roleTrack('host'),roleTrack('guest')]:[roleTrack('host')]
   const complete=t=>t?.complete||t?.archived
-  const lines=video.map((t,i)=>(i?'Guest':'Host')+' · '+(!t?'Waiting for upload':
-    complete(t)?asSize(t.bytes)+(t.interrupted?' · Interrupted':' · Verified'):
-      t.parts+' parts received · '+asSize(t.bytes)))
+  const details=$('finishDetails')
+  details.replaceChildren()
+  video.forEach((t,i)=>{
+    const speaker=i?'Guest':'Host'
+    const line=document.createElement('span')
+    line.className='trackProgress'
+    details.append(line)
+    if(!t) {
+      line.textContent=speaker+' · Waiting for upload'
+      return
+    }
+    const progress=studioUploads.remote(t)
+    if(complete(t)) {
+      line.textContent=speaker+' · '+asSize(t.bytes)+(t.interrupted?' · Interrupted':' · Verified')
+    } else if(!t.expectedBytes) {
+      line.textContent=speaker+' · '+t.parts+' parts received · '+asSize(t.bytes)
+    } else {
+      line.textContent=speaker+' · '+progress.label
+      const bar=document.createElement('progress')
+      bar.max=t.expectedBytes
+      bar.value=t.bytes
+      bar.setAttribute('aria-label',speaker+' upload')
+      const size=document.createElement('small')
+      size.textContent=asSize(t.bytes)+' of '+asSize(t.expectedBytes)+' received'
+      line.append(bar,size)
+    }
+  })
+  const lines=[]
   let ready=video.every(complete)
   if(take.isolated) {
     const saved=wav.filter(t=>t.take===take.id).length
@@ -136,7 +165,7 @@ function finishView(take,tracks,wav) {
   $('finish').classList.toggle('verified',ready&&!interrupted)
   write('finishStatus',!ready?'Finishing uploads…':interrupted?'Check the interrupted recording':
     mode==='remote'?'Both recordings verified':'Recording verified')
-  write('finishDetails',lines.join('\n'))
+  if(lines.length) details.append(lines.join('\n'))
   render()
 }
 async function checkGuestFiles() {
@@ -169,15 +198,22 @@ function recoveryView(all) {
   $('recoveryPanel').classList.toggle('verified',!!file&&!pending&&!file.interrupted)
   write('recoveryStatus',!file?'No guest recordings here':pending?'Upload pending':
     file.interrupted?'Recovered portion uploaded':'Upload complete')
+  const estimate=pending&&deviceUploads.local(file).label
   write('recoveryHelp',!file?'Open this link in the browser you recorded with.':
-    pending?file.uploaded+' of '+file.parts+' parts confirmed. '+(file.error||'Keep this tab visible and your screen unlocked.'):
+    pending?file.uploaded+' of '+file.parts+' parts confirmed. '+(estimate?estimate+'\n':'')+(file.error||'Keep this tab visible and your screen unlocked.'):
     file.interrupted?'The recording may end early.':'The host has your recording. You can close this tab.')
   show('recover',!!file)
   write('recover',pending?'Recover recordings':'View recordings')
 }
+let progressTimer
 function backups() {
+  clearTimeout(progressTimer)
   const all=[...rows.values()].sort((a,b)=>b.startedAt-a.startedAt)
   const pending=all.filter(r=>r.status!=='synced'||r.unsaved)
+  // Expire an old speed estimate even if a slow request has stopped responding.
+  if(pending.some(r=>r.status==='pending'&&r.uploaded<r.parts&&!r.error)) {
+    progressTimer=setTimeout(()=>{backups();library.update()},5000)
+  }
   recoveryView(all)
   const scope=joined&&room?all.filter(r=>r.room===room.id && r.role===role):all
   const current=scope.find(r=>r.id===recordedId) || scope.find(r=>r.status!=='synced'||r.unsaved) || scope[0]
@@ -198,8 +234,14 @@ function backups() {
   const status=done?'Upload complete':current.unreadable?'Recovery needed':current.status==='recording'?
     active?.pausedAt?'Paused':'Recording locally':current.uploaded===current.parts?'Verifying upload…':'Uploading…'
   write('backupTitle',current.unsaved?'Save your file now':current.interrupted?'Interrupted take':status)
+  const progress=deviceUploads.local(current)
   write('backupInfo',asSize(current.bytes)+' · '+current.uploaded+' of '+current.parts+' parts confirmed')
-  $('progress').value=current.parts?current.uploaded/current.parts*100:0
+  if(progress.label&&current.uploaded<current.parts) {
+    const estimate=document.createElement('strong')
+    estimate.textContent=progress.label
+    $('backupInfo').append(estimate)
+  }
+  $('progress').value=progress.percent
   if(temporaryGuest&&!done) {
     write('backupHelp',(current.error?current.error+' ':'')+'Keep both people in the room. If the link expires, use Recordings → Save copy here.')
     return
@@ -284,6 +326,7 @@ async function storageInfo() {
 }
 function setMode(m) {
   mode=m
+  outputs.show(mode==='remote')
   void refreshSpace()
   if(hostSession)void entrance.refresh()
   backups()
@@ -328,8 +371,10 @@ function levels() {
   draw()
 }
 async function devices() {
-  if(!stream) return
+  if(!stream&&!joined) return
   const available=await navigator.mediaDevices.enumerateDevices()
+  outputs.update(available)
+  if(!stream) return
   for(const [id,kind,track] of [['mic','audioinput',stream?.getAudioTracks()[0]],['camera','videoinput',stream?.getVideoTracks()[0]]]) {
     if(!track) continue
     const input=$(id)
@@ -860,6 +905,7 @@ async function invite() {
 async function enter(r,vocaster) {
   room=r
   mode=r.mode
+  outputs.show(mode==='remote')
   recordedId=null
   finishedTake=guest||r.activeTake?null:r.takes?.at(-1)?.id
   waitingForFiles=false
@@ -1036,7 +1082,7 @@ function rememberTab() {
       capture:seated&&!!stream&&stream.getTracks().every(t=>t.enabled&&t.readyState==='live'),
       vocaster:seated&&$('isolated').dataset.detected==='yes'?{enabled:isolated(),...mics.muted}:undefined,
       interrupted:seated&&!!active,quality:$('quality').value,
-      mic:$('mic').value,camera:$('camera').value
+      mic:$('mic').value,camera:$('camera').value,output:outputs.id
     }))
   } catch {} // Private browsers may disable tab storage.
 }
@@ -1077,6 +1123,7 @@ async function restoreTab() {
       }
       await enable()
     }
+    if(previous.mode==='remote'&&saved.output) await outputs.choose(saved.output)
     await enter(previous,saved.vocaster)
     if(interrupted) note('Refresh interrupted recording on this device. Check saved parts in Recordings. '+
       (guest?'Wait for the host to finish, then enable your camera and mic.':

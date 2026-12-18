@@ -206,7 +206,7 @@ export class Storage {
     this.#rooms.delete(uuid(room))
   }
 
-  async put({ room, id, role, take, index, hash, body }) {
+  async put({ room, id, role, take, index, hash, body, expectedBytes }) {
     const owner = { room, id, role, take }
     checkOwner(owner)
     if (typeof index === 'string' && /^(0|[1-9]\d*)$/.test(index)) index = Number(index)
@@ -218,10 +218,19 @@ export class Storage {
     return this.#withRoom(room, async state => {
       let track = state.tracks.get(id)
       checkOwner(owner, track)
+      // The final size is available once capture stops. This optional, in-memory
+      // hint is only for progress displays. Never use it to finalize a file.
+      const progress = () => {
+        if (!track.done && Number.isSafeInteger(expectedBytes) &&
+            expectedBytes >= track.bytes && expectedBytes <= MAX_PARTS * MAX_PART_BYTES) {
+          track.expectedBytes = expectedBytes
+        }
+        return summary(track)
+      }
       const prev = track?.parts.get(index)
       if (prev) {
         if (prev.hash !== hash) throw error(409, 'Cannot overwrite a recording part.')
-        return summary(track)
+        return progress()
       }
       if (track?.done && track.done.hashes[index] !== hash) throw error(409, 'Track already finalized.')
       if (track?.archived) return summary(track)
@@ -250,7 +259,7 @@ export class Storage {
       track.bytes += body.length
       state.bytes += body.length
       state.count++
-      return summary(track)
+      return progress()
     })
   }
 
@@ -290,8 +299,14 @@ export class Storage {
     })
   }
 
-  async list(room) {
-    return this.#withRoom(room, state => Array.from(state.tracks.values(), summary))
+  async list(room, {progress = false} = {}) {
+    return this.#withRoom(room, state => Array.from(state.tracks.values(), track => {
+      const result = summary(track)
+      if (progress && !track.done && track.expectedBytes >= track.bytes) {
+        result.expectedBytes = track.expectedBytes
+      }
+      return result
+    }))
   }
 
   async #completeTrack(room, id) {

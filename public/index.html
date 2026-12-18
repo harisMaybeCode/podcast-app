@@ -80,7 +80,7 @@
     <div id="clock"><span id="phase">Standby</span><time id="elapsed">00:00:00</time></div>
   </div>
   <div class="grid">
-    <section class="view" aria-label="Camera and microphone">
+    <section class="view" aria-label="Camera and audio">
       <div id="stage">
         <div class="frame" id="self">
           <div class="slate" id="slate">
@@ -96,7 +96,7 @@
         </div>
         <div class="frame" id="other" hidden>
           <video id="remote" playsinline autoplay></video>
-          <button id="unmute" hidden><i class="volume-2"></i>Play guest audio</button>
+          <button id="unmute" hidden><i class="volume-2"></i>Play audio</button>
           <div class="lower"><span id="otherName">Guest</span><span id="otherRec" hidden>REC</span></div>
         </div>
         <div id="countdown" hidden></div>
@@ -113,12 +113,17 @@
           <button class="toggle" id="micToggle" aria-label="Toggle microphone" disabled><i class="mic"></i></button>
           <label><span>Microphone <canvas width="90" height="12" id="meter" aria-label="Input level"></canvas></span><select id="mic" disabled><option>Default microphone</option></select></label>
         </div>
+        <div class="device" id="outputDevice" hidden>
+          <i class="volume-2"></i>
+          <label><span>Audio output</span><select id="audioOutput" aria-describedby="outputHint" disabled><option value="">System default</option></select></label>
+        </div>
         <div class="device quality">
           <i class="settings-2"></i><label><span>Resolution</span><select id="quality">
             <option value="max">Best available</option><option value="2160">4K · 2160p</option><option value="1080">1080p</option><option value="720">720p</option></select></label>
         </div>
       </div>
       <div id="qualityHint" role="status" hidden></div>
+      <div id="outputHint" role="status" hidden></div>
       <div class="footnote"><i class="headphones"></i><span id="listeningHint">Use headphones to keep the other speaker out of your mic.</span></div>
     </section>
     <aside>
@@ -185,9 +190,9 @@
       </section>
       <section class="panel backup">
         <div class="backupTitle"><i class="hard-drive"></i><div><h3 id="backupTitle">Local backup</h3><span id="backupInfo">Checking browser storage…</span></div></div>
+        <progress id="progress" aria-label="Upload progress" max="100" value="0" hidden></progress>
         <p id="estimate" hidden></p>
         <p id="capacity" hidden></p>
-        <progress id="progress" aria-label="Upload progress" max="100" value="0" hidden></progress>
         <p id="backupHelp">Each person records on their own computer. Interrupted uploads resume automatically.</p>
         <button id="retryUpload" class="wide" hidden><i class="refresh-cw"></i>Retry upload</button>
         <button id="files" class="text" hidden>View recordings<i class="arrow-right"></i></button>

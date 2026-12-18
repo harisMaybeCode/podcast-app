@@ -166,8 +166,7 @@ async function run() {
         return route.abort('internetdisconnected')
       }
       if(path===failedPart) retried=true
-      // Simulate ten confirmed parts followed by a persistent retryable
-      // failure on the phone. Only a tap on the real retry button clears it.
+      // Block part 11 until a tap on Retry. Other parallel writes can finish.
       if(test4K&&path.endsWith('/parts/10')) {
         const hash=route.request().headers()['x-sha256']
         if(!await guest.evaluate(()=>!!window.testRetryPressed)) {
@@ -207,7 +206,7 @@ async function run() {
       await guest.waitForSelector('#retryUpload:visible',{timeout})
       const {tracks}=await (await request('/tracks')).json()
       const partial=tracks.find(t=>t.role==='guest')
-      assert(partial&&!partial.complete&&partial.parts===10&&blockedHash)
+      assert(partial&&!partial.complete&&partial.parts>=10&&blockedHash)
       assert(tracks.some(t=>t.role==='host'&&t.complete))
       assert.doesNotMatch(await host.innerText('#finishStatus'),/Both recordings verified/)
       stage='retrying the same guest part on the phone'

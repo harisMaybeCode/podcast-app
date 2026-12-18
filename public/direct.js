@@ -133,6 +133,8 @@ export class DirectTransfer {
       const fields=new Headers(headers)
       check(fields.get('X-Take')===row.take)
       meta.hash=fields.get('X-SHA256')
+      const total=Number(fields.get('X-Track-Bytes'))
+      if(Number.isSafeInteger(total) && total>0) meta.expectedBytes=total
     }
     check(body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body))
     meta.size=body instanceof Blob?body.size:body.byteLength
@@ -220,6 +222,9 @@ export class DirectTransfer {
       const url='/api/rooms/'+this.room+'/tracks/'+meta.id+meta.path
       const headers=finish?{'Content-Type':'application/json'}:{
         'Content-Type':'application/octet-stream','X-SHA256':meta.hash,'X-Take':meta.take,
+      }
+      if(!finish && Number.isSafeInteger(meta.expectedBytes) && meta.expectedBytes>0) {
+        headers['X-Track-Bytes']=String(meta.expectedBytes)
       }
       headers.Authorization='Bearer '+this.#guestToken
       const response=await fetch(url,{

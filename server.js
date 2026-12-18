@@ -289,7 +289,8 @@ async function handleRequest(req,res,scope) {
       const take=req.headers['x-take']
       if(!r.takes.some(t=>t.id===take)) fail(400,'Unknown take.')
       const body=await raw(req,4*1024*1024)
-      await media.put({room:id,id:track,index,role,take,hash:req.headers['x-sha256'],body})
+      await media.put({room:id,id:track,index,role,take,hash:req.headers['x-sha256'],body,
+        expectedBytes:Number(req.headers['x-track-bytes'])})
       return json(res,{ok:true})
     }
     if(post && verb==='finish') {
@@ -340,7 +341,7 @@ async function handleRequest(req,res,scope) {
     return json(res,await phoneDetails(id))
   }
   if(get && action==='tracks') {
-    const tracks=await media.list(id)
+    const tracks=await media.list(id,{progress:true})
     const wav=(await Promise.all(r.takes.filter(t=>t.isolated).map(t=>native.files(id,t.id)))).flat()
     return json(res,{tracks,wav,takes:r.takes})
   }

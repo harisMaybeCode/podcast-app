@@ -17,6 +17,18 @@ Refreshing the same tab restores a pending guest request, a valid host sign-in o
 
 **A page reload interrupts capture on that device.** Keep the tab open so any pieces saved to browser storage can upload. The last seconds may be missing. The host should finish the open take, check the interrupted file, then start a new take once both devices are ready. A guest refreshing cannot end the host's recording.
 
+### Switch headphones or speakers
+
+Both people in a remote room can use **Audio output** under the preview, including during a take. The choice controls where you hear the other person. Your microphone, camera and recording continue unchanged. Choose **System default** to follow your device’s audio settings. If the browser only offers the default, switch outputs in your device’s sound settings.
+
+### Follow both uploads
+
+After **Finish recording**, the host sees a separate line for each person under **Finishing uploads**. Guests see their own progress below the preview on a phone or in the sidebar on a computer. Once enough data arrives, the studio estimates the time left from recent transfers. The estimate changes as upload speeds change. If a browser stops sending data, the estimate clears until progress resumes.
+
+Each new hosted recording can send up to two parts at once during capture and three afterward. Parallel uploads reduce the time spent waiting for individual confirmations. Your upload bandwidth still limits the transfer speed. The temporary Mac phone link and older backups transfer one part at a time.
+
+At 100%, keep the tabs open for the final check. Wait for **Both recordings verified** on the host screen. Use **Retry upload** if a transfer stalls.
+
 ### Where the files go
 
 1. During a remote call, [the WebRTC connection](../public/call.js) carries a smaller live picture and audio between participants. The TURN relay can carry that call when the browsers cannot connect directly.

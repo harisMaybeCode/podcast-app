@@ -1,3 +1,5 @@
+import {deviceUploads, studioUploads} from './upload-progress.js'
+
 const byId = id => document.getElementById(id)
 const when = time => new Date(time).toLocaleString(undefined, {dateStyle:'medium',timeStyle:'short'})
 const role = value => value === 'guest' ? 'Guest' : 'Host'
@@ -12,6 +14,9 @@ function offset(start, take) {
   if (!Number.isFinite(start) || !Number.isFinite(take.start)) return ''
   const ms = Math.round(start - take.start)
   return ' · Start ' + (ms > 0 ? '+' : '') + ms + ' ms'
+}
+function uploadNote(track) {
+  return studioUploads.remote(track).label || 'Received ' + track.parts + ' parts so far. The full file has not been confirmed.'
 }
 function node(tag, text, style) {
   const el = document.createElement(tag)
@@ -308,14 +313,16 @@ export class Library {
         error: row.parts ? 'Upload failed' : 'Recording stopped'
       }[row.status]
       const pending = row.status !== 'synced' && row.parts
-      const progress = pending ? ' · ' + row.uploaded + ' of ' + row.parts + ' parts confirmed' : ''
+      const estimate = pending && deviceUploads.local(row).label
+      const progress = pending ? ' · ' + row.uploaded + ' of ' + row.parts + ' parts confirmed' +
+        (estimate ? ' · ' + estimate : '') : ''
       const line = file(title, when(row.startedAt) + ' · ' + size(row.bytes), status + progress)
       const info = line.firstElementChild
       if (pending) {
         const bar = node('progress')
-        bar.max = row.parts
-        bar.value = row.uploaded
-        bar.setAttribute('aria-label','Parts confirmed')
+        bar.max = 100
+        bar.value = deviceUploads.local(row).percent
+        bar.setAttribute('aria-label','Upload progress')
         info.append(bar)
       }
       if (row.error) info.append(node('small',row.error,'problem'))
@@ -389,6 +396,7 @@ export class Library {
       if (!files.isConnected || this.context().guest) return
       files.replaceChildren()
       const project = room.hostToken && projectActions(this,room)
+      const uploading = new Map()
       if (!takes.length) files.append(node('p','No takes yet.'))
       for (let i = takes.length - 1; i >= 0; i--) {
         const take = takes[i]
@@ -404,8 +412,9 @@ export class Library {
             const title = (t.name ? t.name + ' · ' : '') + role(t.role) + ' video'
             const info = (t.archived ? 'Archived' : t.complete ? 'WebM' : 'Incomplete upload') + ' · ' + size(t.bytes) + offset(t.startedAt,take)
             const note = t.interrupted ? 'Recording interrupted. Check the end of the file.'
-              : !t.complete && !t.archived ? 'Received ' + t.parts + ' parts so far. The full file has not been confirmed.' : ''
+              : !t.complete && !t.archived ? uploadNote(t) : ''
             const line = file(title,info,note)
+            if (!t.complete && !t.archived) uploading.set(t.id, line.firstElementChild)
             if (t.complete) line.append(this.download(room, '/tracks/' + encodeURIComponent(t.id) + '/download'))
             files.append(line)
           }
@@ -423,9 +432,35 @@ export class Library {
         this.projects.set(room.id,project)
         void project.refresh()
       }
+      if (uploading.size) this.followUploads(room, files, uploading)
     } catch (error) {
       files.replaceChildren(node('p', error.message), button('Retry','refresh-cw',() => this.load(room,files)))
     }
+  }
+
+  // Keep the open project up to date if the host left the room. Only
+  // refresh the affected labels so an open export or download stays usable.
+  followUploads(room, files, uploading) {
+    const visible = () => this.drawer.open && !this.context().guest &&
+      files.closest('details')?.open && uploading.values().next().value.isConnected
+    const poll = async () => {
+      if (!visible()) return
+      try {
+        const {tracks} = await this.api(path(room) + '/tracks', {token:room.hostToken})
+        if (!visible()) return
+        for (const track of tracks) {
+          const info = uploading.get(track.id)
+          if (!info) continue
+          if (track.complete || track.archived) return this.load(room, files)
+          info.children[1].textContent = 'Incomplete upload · ' + size(track.bytes)
+          info.lastElementChild.textContent = uploadNote(track)
+        }
+      } catch {
+        for (const info of uploading.values()) info.lastElementChild.textContent = 'Waiting for the studio to reconnect…'
+      }
+      if (visible()) setTimeout(poll, 4000)
+    }
+    setTimeout(poll, 4000)
   }
 
   download(room, suffix) {

@@ -113,7 +113,8 @@ export function checkRecorder(stream) {
 // A suspended browser can leave fetch or response.json pending even after an
 // abort. Race the whole operation, never a write to the local part cursor.
 async function attempt(job, operation) {
-  const controller = job.controller = new AbortController()
+  const controller = new AbortController()
+  job.controllers.add(controller)
   const {signal} = controller
   const timer = setTimeout(() => controller.abort(new DOMException('Upload timed out.', 'TimeoutError')), 120000)
   try {
@@ -123,7 +124,7 @@ async function attempt(job, operation) {
     ])
   } finally {
     clearTimeout(timer)
-    job.controller = null
+    job.controllers.delete(controller)
   }
 }
 
@@ -134,7 +135,7 @@ async function request(row, path, body, headers, direct, signal) {
   const response = row.direct ? await direct(row, path, body, headers) : await fetch(url, {
     method: path === '/finish' ? 'POST' : 'PUT',
     body, headers: {...headers, Authorization: 'Bearer ' + row.token},
-    signal, priority: 'low', redirect: 'error'
+    signal, priority: row.status === 'recording' ? 'low' : 'auto', redirect: 'error'
   })
   // A tunnel or captive portal can return HTML with a successful HTTP status.
   // Keep the part cursor and credentials until the studio confirms the write.
@@ -157,7 +158,8 @@ async function sendPart(row, index, bytes, direct, signal) {
   signal.throwIfAborted()
   const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
   await request(row, '/parts/' + index, bytes, {
-    'Content-Type': 'application/octet-stream', 'X-SHA256': digest, 'X-Take': row.take
+    'Content-Type': 'application/octet-stream', 'X-SHA256': digest, 'X-Take': row.take,
+    ...(row.status !== 'recording' && row.bytes > 0 ? {'X-Track-Bytes': String(row.bytes)} : {})
   }, direct, signal)
 }
 
@@ -317,7 +319,7 @@ export class Vault {
       navigator.storage?.persist?.().catch(() => {})
       const row = await this.change(id, () => ({
         id, room, role, token, take, name, direct, startedAt, mime,
-        bytes: 0, parts: 0, uploaded: 0, status: 'recording', interrupted: false
+        bytes: 0, parts: 0, uploaded: 0, uploadedBytes: 0, status: 'recording', interrupted: false
       }))
       recorder.ondataavailable = ({data}) => {
         if (!data.size) return
@@ -430,7 +432,7 @@ export class Vault {
     const row = this.rows.get(id)
     if (!row?.parts || row.status === 'synced' || this.jobs.has(id) || this.delays.get(id)?.waiting) return
     if (row.status === 'recording' && row.uploaded >= row.parts) return
-    const job = {direct: row.direct, unreadable: []}
+    const job = {direct: row.direct, unreadable: [], controllers: new Set()}
     this.jobs.set(id, job)
     navigator.locks.request(uploadLock(id), {ifAvailable: true}, async lock => {
       if (lock) await this.upload(id, job)
@@ -482,6 +484,70 @@ export class Vault {
     return partBytes(await readAt(index), signal, {index, count, readAt})
   }
 
+  async uploadPart(row, index, job) {
+    const {id} = row
+    let bytes
+    try {
+      bytes = await attempt(job, signal => this.storedBytes(id, index, row.parts, signal))
+    } catch {
+      if (job.restart) return
+      job.unreadable.push(index)
+      await this.refresh(id)
+      return
+    }
+    if (job.restart) return
+    await attempt(job, signal => sendPart(row, index, bytes, this.directUpload, signal))
+    this.delays.delete(id)
+    // Concurrent receipts can arrive out of order. Count each one exactly
+    // once, but only move the durable cursor past a contiguous prefix.
+    await this.change(id, current => {
+      if (!current || current.status === 'synced') return current
+      const sent = new Set(current.sentAhead)
+      if (index < current.uploaded || sent.has(index)) return current
+      sent.add(index)
+      if (current.uploadedBytes !== undefined) current.uploadedBytes += bytes.byteLength
+      while (sent.delete(current.uploaded)) current.uploaded++
+      if (sent.size) current.sentAhead = [...sent]
+      else delete current.sentAhead
+      return current
+    })
+  }
+
+  async uploadParts(row, index, job) {
+    // A previous attempt can leave a long run of acknowledgements behind
+    // one unreadable part. Skip the run without rereading the row per index.
+    const ahead = new Set(row.sentAhead)
+    while (index < row.parts && ahead.has(index)) index++
+    // The direct data channel is ordered. Legacy tracks without byte counts
+    // may require reading entire WebKit Blob events, so keep those serial too.
+    const retry = this.delays.has(row.id)
+    const recording = row.status === 'recording'
+    const limit = row.direct || row.uploadedBytes === undefined || retry ? 1 : recording ? 2 : 3
+    // Recheck the manifest frequently during capture to notice the final
+    // size and switch priority. Test a failed part alone before ramping back up.
+    const end = recording || retry ? Math.min(row.parts, index + limit) : row.parts
+    let failure
+    const worker = async () => {
+      while (!job.restart && !failure && index < end) {
+        const next = index++
+        if (ahead.has(next)) continue
+        try {
+          await this.uploadPart(row, next, job)
+        } catch (error) {
+          if (!failure) {
+            failure = error
+            job.index = next
+          }
+        }
+      }
+    }
+    // Keep the cross-tab lock until all started requests and their durable
+    // writes settle, even after the first error or a manual retry.
+    await Promise.all(Array.from({length: limit}, worker))
+    if (failure) throw failure
+    return index
+  }
+
   async upload(id, job) {
     let index = 0
     while (!job.restart) {
@@ -494,32 +560,8 @@ export class Vault {
       // A bad legacy Blob must not strand every later, readable part. Keep
       // holes in place and never send a finish until every index is confirmed.
       index = Math.max(index, row.uploaded)
-      const ahead = new Set(row.sentAhead)
-      while (index > row.uploaded && ahead.has(index)) index++
       if (index < row.parts) {
-        job.index = index
-        let bytes
-        try {
-          bytes = await attempt(job, signal => this.storedBytes(id, index, row.parts, signal))
-        } catch (error) {
-          if (job.restart) return
-          job.unreadable.push(index++)
-          this.publish(row)
-          continue
-        }
-        if (job.restart) return
-        await attempt(job, signal => sendPart(row, index, bytes, this.directUpload, signal))
-        this.delays.delete(id)
-        await this.change(id, current => {
-          if (!current || current.status === 'synced') return current
-          const sent = new Set(current.sentAhead)
-          sent.add(index)
-          while (sent.delete(current.uploaded)) current.uploaded++
-          if (sent.size) current.sentAhead = [...sent]
-          else delete current.sentAhead
-          return current
-        })
-        index++
+        index = await this.uploadParts(row, index, job)
         continue
       }
       if (row.uploaded < row.parts) throw Object.assign(new Error('Unreadable local parts.'), {local: true})
@@ -537,7 +579,11 @@ export class Vault {
           if (!repairs.has(error.missing)) {
             repairs.add(error.missing)
             this.repairs.set(id, repairs)
-            await this.change(id, current => ({...current, uploaded: error.missing, sentAhead: []}))
+            // Part sizes vary. Never claim bytes from the invalidated suffix.
+            await this.change(id, current => ({
+              ...current, uploaded: error.missing, sentAhead: [],
+              uploadedBytes: error.missing === 0 ? 0 : undefined
+            }))
             error.repair = true
           }
         }
@@ -547,6 +593,7 @@ export class Vault {
       this.delays.delete(id)
       await this.change(id, current => {
         current.status = 'synced'
+        current.uploadedBytes = current.bytes
         delete current.token
         delete current.sentAhead
         return current
@@ -561,7 +608,7 @@ export class Vault {
     job.restart = true
     // Do not race an ordered data-channel transfer. Its own deadline and
     // acknowledgement complete before this worker releases the upload lock.
-    if (!job.direct) job.controller?.abort()
+    if (!job.direct) for (const controller of job.controllers) controller.abort()
   }
 
   async retry(id, manual = true) {

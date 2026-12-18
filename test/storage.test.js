@@ -56,6 +56,27 @@ test('out-of-order, duplicate, interrupted and repeated uploads survive restarts
   assert.equal((await readdir(dir)).length, 4)
 })
 
+test('only the progress view gets a bounded size hint and only finish can verify a recording', async t => {
+  const {s, first, second, meta} = await setup(t)
+  const original = await s.put(first)
+  const view = async () => (await s.list(meta.room, {progress:true}))[0]
+  for (const expectedBytes of [NaN, Infinity, -1, 1, 6.5, 1e15]) {
+    await s.put({...first, expectedBytes})
+    assert.deepEqual(await view(), original)
+  }
+  await assert.rejects(s.put({...first, role:'host', expectedBytes:9}), {status:403})
+  assert.deepEqual(await view(), original)
+  await s.put({...first, expectedBytes:first.body.length})
+  assert.equal((await view()).complete, false)
+  assert.deepEqual(await s.list(meta.room), [original])
+  await assert.rejects(s.finish(meta), {status:409, missing:1})
+  await s.put({...second, expectedBytes:meta.bytes})
+  assert.equal((await view()).expectedBytes, meta.bytes)
+  assert.equal((await view()).complete, false)
+  await s.finish(meta)
+  assert.deepEqual(await view(), {...meta, complete:true})
+})
+
 test('rejects missing, conflicting, invalid and cross-owner media', async t => {
   const { s, first, second, meta, part } = await setup(t)
   await assert.rejects(s.put({ ...first, hash: second.hash }), { status: 422 })

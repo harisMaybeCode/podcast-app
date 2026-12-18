@@ -39,8 +39,9 @@ Open [http://127.0.0.1:4197/](http://127.0.0.1:4197/) on the same computer. Loca
 | --- | --- |
 | Guest entry | The studio types a command, draws the graph and cycles through shuffled greetings. Guests can enter their name immediately. The waiting room shuffles its own jokes until the host lets the guest in. A private room link skips the wait. |
 | Recording controls | The host starts, pauses, resumes and finishes takes. A guest can leave at any time. Pausing keeps the call open. |
-| Picture and sound | Each remote participant selects a camera, microphone and resolution up to 4K at 30 fps. Check the actual capture size in the preview. Device and browser support vary. |
-| Local backup | The browser saves small pieces in IndexedDB and retries interrupted uploads. The host sees when both files have arrived. [Recover a take](docs/recording.md#recover-a-take). |
+| Picture and sound | Each remote participant selects a camera, microphone and resolution up to 4K at 30 fps. In supported browsers, use **Audio output** to switch headphones or speakers during the call. |
+| Local backup | The browser saves small pieces in IndexedDB and retries interrupted uploads. [Recover a take](docs/recording.md#recover-a-take). |
+| Upload progress | The studio uploads parts in parallel. After a take, each person sees their upload speed and estimated time remaining. The host can follow both uploads until the server verifies them. |
 | Refresh and rejoin | Refreshing the same tab restores a waiting request or an open room. **A refresh interrupts recording on that device.** Check the saved portion and start a fresh take. |
 | In-person audio | The optional Mac helper captures two 48 kHz, 24-bit mono WAVs from a Vocaster Two. Mute either speaker independently and monitor both levels. |
 | Downloads | Keep the original WebM files, extract individual WAVs, mix both voices into one MP3, or make a 1080p or 4K MP4. Remote video is side by side. [See the export options](docs/recording.md#export-and-manage-a-project). |

@@ -8,6 +8,8 @@
     "start": "node server.js",
     "e2e": "node test/e2e.js",
     "test:vault": "node test/recorder.js",
+    "test:upload-progress": "node test/upload-progress.js",
+    "test:output-switch": "node test/output-switch.js",
     "test:mac": "python3 mac/test.py",
     "test:mix": "node test/mix.js",
     "test:mutes": "node test/mutes.js",
