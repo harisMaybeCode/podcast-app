@@ -391,6 +391,7 @@ function render() {
   const onlineReady=ready && (mode==='inperson'||(callState==='connected'&&(!temporaryGuest||call?.direct?.ready)))
   const canStart=!deviceBusy&&!detecting&&connected&&onlineReady&&(mode==='inperson'||peers[peer]?.ready)
   const stop=!!(active||serverTake)
+  const linking=!stop&&connected&&mode==='remote'&&!!peers[peer]&&!peers[peer].stopped&&callState!=='connected'
   show('record',!guest)
   $('record').disabled=guest||stopping||requesting||!!stopQueued||(!stop&&!canStart)
   show('pause',!guest&&started&&!stopping)
@@ -398,8 +399,8 @@ function render() {
   write('pause',paused?'Resume recording':'Pause recording')
   $('record').classList.toggle('stop',stop)
   write('recordText',stopping?'Saving…':requesting?'Preparing…':stop?'Finish recording':'Start recording')
-  write('meStatus',hostOnly?'Stopped':paused?'Paused':started&&!ready?'Check devices':started?'Recording':!connected?'Reconnecting':ready?'Ready':'Check devices')
-  $('meStatus').classList.toggle('ready',ready && connected)
+  write('meStatus',hostOnly?'Stopped':paused?'Paused':started&&!ready?'Check devices':started?'Recording':!connected?'Reconnecting':!ready?'Check devices':linking?'Connecting':'Ready')
+  $('meStatus').classList.toggle('ready',ready && connected && !linking)
   write('them',peers[peer]?.name||(guest?'Host':'Guest'))
   write('otherName',peers[peer]?.name||peer)
   write('themStatus',!peers[peer]?(guestLeft?'Left':'Waiting'):peers[peer].stopped?'Left':peers[peer].paused?'Paused':peers[peer].recording?(peers[peer].ready?'Recording':'Check devices'):peers[peer].ready?'Ready':'Connecting')
@@ -423,6 +424,9 @@ function render() {
   else if(hostOnly) instruction='Your camera and microphone are off. The host can keep recording. You can leave the room.'
   else if(serverTake) instruction='Choose Finish recording to end the interrupted take before starting a new one.'
   else if(!ready) instruction='Enable your camera and microphone to record.'
+  else if(linking) instruction=call?.relay?'You’re both here. Connecting audio and video through the studio relay…':
+    call?.retries>=2?'Still trying to connect audio and video. Try a different network if this continues.':
+    'You’re both here. Connecting audio and video…'
   else if(temporaryGuest&&!call?.direct?.ready) instruction='Connecting to the host for direct transfer…'
   else if(guest) instruction='The host controls recording. Leave room turns off your camera and microphone.'
   else if(waitingForFiles) instruction='Check the upload status before starting another take.'
@@ -516,7 +520,7 @@ async function enable() {
     })
     await devices()
     levels()
-    if(call) {call.stream=stream;call.restart()}
+    if(call) {call.stream=stream;if(peers[peer])call.restart()}
     inputMode()
     return true
   } catch(e) {
@@ -637,8 +641,14 @@ function handle(msg) {
             if(connected && peers.host) call.restart()
           }
         }):undefined
+        const retryNotice='The video call could not connect. Retrying…'
         call=new Call({stream:stream||new MediaStream(),direct,ice:msg.ice,host:!guest,send:data=>send({type:'signal',data}),
-          onState:state=>{callState=state;status();if(state==='failed') note('The video call could not connect. Retrying…')},onError:warn})
+          onState:state=>{
+            callState=state
+            status()
+            if(state==='failed' && active && !$('notice').textContent) note(retryNotice)
+            if(state==='connected' && $('notice').textContent===retryNotice) note()
+          },onError:warn})
       }
       status()
       break

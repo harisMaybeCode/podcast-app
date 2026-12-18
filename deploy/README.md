@@ -31,6 +31,8 @@ FFmpeg is included in the Docker image. Requested exports run one at a time and 
 
 Open the studio over HTTPS. Caddy handles certificates and proxies the call signaling and uploads. The application's `/api/config` response should show `local: false` and `relay: true`. This indicates configuration only. For a test call, insert `?relay` before the `#` in both the host and guest URLs and reload both pages. In Chrome, inspect the selected ICE candidate pair in `chrome://webrtc-internals` for a candidate of type `relay`. Remove the query parameter before normal use.
 
+If both names appear but the call stays on **Connecting**, the room has admitted both people and their browsers are still establishing audio and video. Leave the tabs open. After 12 seconds without a connection, the host retries through TURN if configured. Further attempts alternate between relay-only and normal routing. If the call still cannot connect, try another network before recording. Never reload an active recording to test the relay.
+
 Use two computers on different networks. Record a short take, interrupt the guest network and reconnect. Wait for both files, download each as host and verify picture, sound, duration and the final words. Retain the local files until the downloads are checked.
 
 ## Download originals to the Mac
